@@ -56,6 +56,23 @@ pub const ListResourcesResult = resource.ListResourcesResult;
 pub const ReadResourceRequestParams = resource.ReadResourceRequestParams;
 pub const ReadResourceResult = resource.ReadResourceResult;
 
+pub const sampling = @import("sampling.zig");
+pub const SamplingMessage = sampling.SamplingMessage;
+pub const ContextInclusion = sampling.ContextInclusion;
+pub const ModelHint = sampling.ModelHint;
+pub const ModelPreferences = sampling.ModelPreferences;
+pub const CreateMessageRequestParams = sampling.CreateMessageRequestParams;
+pub const CreateMessageResult = sampling.CreateMessageResult;
+
+pub const roots = @import("roots.zig");
+pub const Root = roots.Root;
+pub const ListRootsResult = roots.ListRootsResult;
+
+pub const elicitation = @import("elicitation.zig");
+pub const ElicitationAction = elicitation.ElicitationAction;
+pub const CreateElicitationRequestParams = elicitation.CreateElicitationRequestParams;
+pub const CreateElicitationResult = elicitation.CreateElicitationResult;
+
 pub const notifications = @import("notifications.zig");
 pub const CancelledNotificationParams = notifications.CancelledNotificationParams;
 pub const ProgressNotificationParams = notifications.ProgressNotificationParams;

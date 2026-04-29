@@ -201,6 +201,31 @@ pub const Client = struct {
         const params: schema.GetPromptRequestParams = .{ .name = name, .arguments = arguments };
         return self.request(schema.GetPromptResult, "prompts/get", params);
     }
+
+    /// Server-initiated request: ask the connected client to run an LLM
+    /// completion. The client must declare `sampling` in its capabilities.
+    pub fn createMessage(
+        self: *Client,
+        params: schema.CreateMessageRequestParams,
+    ) ClientError!Response(schema.CreateMessageResult) {
+        return self.request(schema.CreateMessageResult, schema.sampling.method_create_message, params);
+    }
+
+    /// Server-initiated request: ask the connected client for the list of
+    /// filesystem roots it has exposed.
+    pub fn listRoots(
+        self: *Client,
+    ) ClientError!Response(schema.ListRootsResult) {
+        return self.request(schema.ListRootsResult, schema.roots.method_list_roots, null);
+    }
+
+    /// Server-initiated request: ask the user (via the client) for input.
+    pub fn createElicitation(
+        self: *Client,
+        params: schema.CreateElicitationRequestParams,
+    ) ClientError!Response(schema.CreateElicitationResult) {
+        return self.request(schema.CreateElicitationResult, schema.elicitation.method_create_elicitation, params);
+    }
 };
 
 fn encodeParams(arena: std.mem.Allocator, params: anytype) McpError!?RawValue {
