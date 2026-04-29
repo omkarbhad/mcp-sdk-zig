@@ -86,10 +86,7 @@ pub const StreamableHttpServer = struct {
         factory_ctx: *anyopaque,
         factory_fn: HandlerFactoryFn,
     ) !StreamableHttpServer {
-        const default_addr: std.Io.net.IpAddress = .{ .ip4 = .{
-            .addr = .{ 127, 0, 0, 1 },
-            .port = std.mem.nativeToBig(u16, opts.port),
-        } };
+        const default_addr: std.Io.net.IpAddress = .{ .ip4 = std.Io.net.Ip4Address.loopback(opts.port) };
         const addr = opts.address orelse default_addr;
         var listener = try std.Io.net.IpAddress.listen(&addr, io, .{ .mode = .stream });
         errdefer listener.deinit(io);
@@ -145,7 +142,7 @@ pub const StreamableHttpServer = struct {
         // Process requests until the client disconnects or asks to close.
         while (true) {
             var req = http_server.receiveHead() catch |err| switch (err) {
-                error.HttpConnectionClosing, error.EndOfStream => return,
+                error.HttpConnectionClosing, error.HttpRequestTruncated => return,
                 else => |e| return e,
             };
 
@@ -171,8 +168,22 @@ pub const StreamableHttpServer = struct {
             return;
         }
 
+        // Inspect headers BEFORE reading the body — `readerExpectContinue`
+        // invalidates the head buffer's string pointers.
+        var supplied_session_buf: [128]u8 = undefined;
+        var supplied_session: ?[]const u8 = null;
+        var it = req.iterateHeaders();
+        while (it.next()) |h| {
+            if (std.ascii.eqlIgnoreCase(h.name, session_header)) {
+                if (h.value.len <= supplied_session_buf.len) {
+                    @memcpy(supplied_session_buf[0..h.value.len], h.value);
+                    supplied_session = supplied_session_buf[0..h.value.len];
+                }
+            }
+        }
+
         var body_buf: [4096]u8 = undefined;
-        var body = req.reader(&body_buf, .none) catch |err| {
+        const body = req.readerExpectContinue(&body_buf) catch |err| {
             log.err("body reader failed: {s}", .{@errorName(err)});
             try req.respond("Bad request", .{ .status = .bad_request });
             return;
@@ -183,13 +194,6 @@ pub const StreamableHttpServer = struct {
             try req.respond("Read failed", .{ .status = .bad_request });
             return;
         };
-
-        // Locate or create session.
-        var supplied_session: ?[]const u8 = null;
-        var it = req.iterateHeaders();
-        while (it.next()) |h| {
-            if (std.ascii.eqlIgnoreCase(h.name, session_header)) supplied_session = h.value;
-        }
 
         const session = if (supplied_session) |sid| blk: {
             self.sessions_mu.lock();

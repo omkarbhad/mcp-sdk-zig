@@ -119,4 +119,22 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(calc_server_exe);
     cookbook_step.dependOn(&calc_server_exe.step);
+
+    const http_smoke_module = b.createModule(.{
+        .root_source_file = b.path("src/mcp-cookbook/http_smoke.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    http_smoke_module.addImport("mcp", mcp);
+    http_smoke_module.addImport("mcp-schema", schema);
+    http_smoke_module.addImport("mcp-async", mcp_async);
+    http_smoke_module.addImport("mcp-server", mcp_server);
+    http_smoke_module.addImport("mcp-client", mcp_client);
+    http_smoke_module.addImport("mcp-macros", mcp_macros);
+    const http_smoke_exe = b.addExecutable(.{
+        .name = "http-smoke",
+        .root_module = http_smoke_module,
+    });
+    b.installArtifact(http_smoke_exe);
+    cookbook_step.dependOn(&http_smoke_exe.step);
 }
