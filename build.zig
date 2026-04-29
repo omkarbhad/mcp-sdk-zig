@@ -50,6 +50,7 @@ pub fn build(b: *std.Build) void {
     mcp_test.addImport("mcp", mcp);
     mcp_test.addImport("mcp-schema", schema);
     mcp_test.addImport("mcp-server", mcp_server);
+    mcp_test.addImport("mcp-client", mcp_client);
 
     const test_step = b.step("test", "Run unit tests");
 
