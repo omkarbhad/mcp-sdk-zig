@@ -6,11 +6,17 @@ correctness items landed. Update this file when surface changes.
 ## Tests
 
 - `zig build test` — 178 tests across 7 modules, deterministic.
-- `zig build cookbook-test` — runs the four cookbook binaries:
+- `zig build cookbook-test` — runs the four self-asserting smoke binaries:
   - `http-smoke` (HTTP request/response over a real loopback socket)
   - `sse-smoke` (multi-frame SSE response with notifications)
   - `echo-server` / `calc-server` (stdin EOF → clean exit)
-- `zig build install` — produces `zig-out/bin/{echo-server,calc-server,http-smoke,sse-smoke}`.
+- `zig build validate-http` — spawns `http-server` and drives it with
+  21 curl assertions covering session id, content-type negotiation,
+  multi-frame SSE shape, error paths (404 unknown session, 405 bad
+  method, 400 empty body, JSON-RPC -32700 on malformed JSON), and GET
+  long-poll. Catches wire-format regressions in-process tests can't see.
+- `zig build install` — produces
+  `zig-out/bin/{echo-server,calc-server,http-smoke,sse-smoke,http-server}`.
 
 ## Module surface
 
@@ -75,9 +81,13 @@ The cancellation/concurrency story is proven by `mcp-test/cancel_in_flight.zig`:
 
 ## Knowingly deferred
 
-- **HTTP server validation against external clients.** The smoke binaries
-  exercise loopback. A pass with `curl`, `mcp-rust-sdk`'s client, and
-  `wrk` would surface anything unsanitized.
+- *(closed)* **HTTP server validation against curl.** `zig build
+  validate-http` now spawns `http-server` and drives it with 21 curl
+  assertions. The first run found a real bug: `req.respond` panics on
+  PUT/DELETE without `Content-Length` because `discardBody` asserts a
+  known body length. Fixed by passing `keep_alive = false` on the 405
+  / 400 paths so the connection closes cleanly rather than reusing.
+  External-SDK cross-testing (mcp-rust-sdk client, wrk) is still TODO.
 - **RS256 JWT.** Only ES256 is implemented; rare for OAuth client auth
   but spec-permitted. RSA in `std.crypto` is heavier to wire.
 - **GET long-poll uses spin-wait.** A real condvar needs `std.Io`'s

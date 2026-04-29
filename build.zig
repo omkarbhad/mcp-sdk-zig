@@ -155,6 +155,23 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(sse_smoke_exe);
     cookbook_step.dependOn(&sse_smoke_exe.step);
 
+    const http_server_module = b.createModule(.{
+        .root_source_file = b.path("src/mcp-cookbook/http_server.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    http_server_module.addImport("mcp", mcp);
+    http_server_module.addImport("mcp-schema", schema);
+    http_server_module.addImport("mcp-async", mcp_async);
+    http_server_module.addImport("mcp-server", mcp_server);
+    http_server_module.addImport("mcp-macros", mcp_macros);
+    const http_server_exe = b.addExecutable(.{
+        .name = "http-server",
+        .root_module = http_server_module,
+    });
+    b.installArtifact(http_server_exe);
+    cookbook_step.dependOn(&http_server_exe.step);
+
     // -----------------------------------------------------------------
     // Cookbook integration step — actually runs the smoke binaries so
     // they can't silently rot. http-smoke + sse-smoke self-assert and
@@ -190,4 +207,19 @@ pub fn build(b: *std.Build) void {
     run_calc_server.setStdIn(.{ .bytes = b.dupe(calc_input) });
     run_calc_server.expectExitCode(0);
     cookbook_test_step.dependOn(&run_calc_server.step);
+
+    // -----------------------------------------------------------------
+    // External validation step — runs scripts/validate_http.sh which
+    // spawns http-server and drives it with curl assertions covering
+    // wire-shape compliance the in-process loopback tests can't reach.
+    // -----------------------------------------------------------------
+
+    const validate_http_step = b.step("validate-http", "Drive http-server with curl assertions");
+
+    const run_validate = b.addSystemCommand(&.{
+        "scripts/validate_http.sh",
+    });
+    run_validate.addArtifactArg(http_server_exe);
+    run_validate.expectExitCode(0);
+    validate_http_step.dependOn(&run_validate.step);
 }

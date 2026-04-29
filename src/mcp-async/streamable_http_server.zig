@@ -229,18 +229,30 @@ pub const StreamableHttpServer = struct {
             .GET => return self.handleGet(req, supplied_session, last_event_id),
             .POST => {},
             else => {
-                try req.respond("Method not allowed", .{ .status = .method_not_allowed });
+                // 405 — close the connection rather than try to keep it
+                // alive, because methods like PUT/DELETE without a
+                // declared body length make `discardBody` panic.
+                try req.respond("Method not allowed", .{
+                    .status = .method_not_allowed,
+                    .keep_alive = false,
+                });
                 return;
             },
         }
 
         const body_len = req.head.content_length orelse 0;
         if (body_len == 0) {
-            try req.respond("Empty body", .{ .status = .bad_request });
+            try req.respond("Empty body", .{
+                .status = .bad_request,
+                .keep_alive = false,
+            });
             return;
         }
         if (body_len > 16 * 1024 * 1024) {
-            try req.respond("Body too large", .{ .status = .payload_too_large });
+            try req.respond("Body too large", .{
+                .status = .payload_too_large,
+                .keep_alive = false,
+            });
             return;
         }
 
