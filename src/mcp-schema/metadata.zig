@@ -111,8 +111,63 @@ pub const ToolExecution = struct {
     taskSupport: ?TaskSupport = null,
 };
 
-/// Opaque protocol-level metadata bag sent under the `_meta` key.
-pub const Meta = RawValue;
+/// Protocol-level metadata bag sent under the `_meta` key (SEP-1319).
+/// Wire shape is an arbitrary JSON object; we keep it as a thin wrapper
+/// over `std.json.Value` so callers can both read individual keys and
+/// pass the whole bag through opaquely.
+pub const Meta = struct {
+    value: std.json.Value,
+
+    /// Lookup a string-valued key. Returns `null` if the key is absent
+    /// or its value is not a JSON string.
+    pub fn getString(self: Meta, key: []const u8) ?[]const u8 {
+        if (self.value != .object) return null;
+        const v = self.value.object.get(key) orelse return null;
+        return switch (v) {
+            .string => |s| s,
+            else => null,
+        };
+    }
+
+    /// Lookup an integer-valued key.
+    pub fn getInt(self: Meta, key: []const u8) ?i64 {
+        if (self.value != .object) return null;
+        const v = self.value.object.get(key) orelse return null;
+        return switch (v) {
+            .integer => |i| i,
+            else => null,
+        };
+    }
+
+    /// True if the underlying object has `key`.
+    pub fn has(self: Meta, key: []const u8) bool {
+        if (self.value != .object) return false;
+        return self.value.object.contains(key);
+    }
+
+    pub fn jsonStringify(self: Meta, jw: anytype) !void {
+        try jw.write(self.value);
+    }
+
+    pub fn jsonParse(
+        allocator: std.mem.Allocator,
+        source: anytype,
+        options: std.json.ParseOptions,
+    ) !Meta {
+        const v = try std.json.innerParse(std.json.Value, allocator, source, options);
+        return .{ .value = v };
+    }
+
+    pub fn jsonParseFromValue(
+        allocator: std.mem.Allocator,
+        source: std.json.Value,
+        options: std.json.ParseOptions,
+    ) !Meta {
+        _ = allocator;
+        _ = options;
+        return .{ .value = source };
+    }
+};
 
 test "Annotations round-trips" {
     const src =
@@ -145,4 +200,29 @@ test "TaskSupport round-trips" {
     const out = try std.json.Stringify.valueAlloc(std.testing.allocator, TaskSupport.required, .{});
     defer std.testing.allocator.free(out);
     try std.testing.expectEqualStrings("\"required\"", out);
+}
+
+test "Meta accessors read string and integer fields" {
+    const src =
+        \\{"trace_id":"abc","attempt":3}
+    ;
+    const parsed = try std.json.parseFromSlice(Meta, std.testing.allocator, src, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("abc", parsed.value.getString("trace_id").?);
+    try std.testing.expectEqual(@as(i64, 3), parsed.value.getInt("attempt").?);
+    try std.testing.expect(parsed.value.has("trace_id"));
+    try std.testing.expect(!parsed.value.has("nope"));
+    try std.testing.expect(parsed.value.getString("attempt") == null); // wrong type
+}
+
+test "Meta round-trips an opaque payload" {
+    const src =
+        \\{"a":1,"b":[1,2],"c":{"d":"e"}}
+    ;
+    const parsed = try std.json.parseFromSlice(Meta, std.testing.allocator, src, .{});
+    defer parsed.deinit();
+    const out = try std.json.Stringify.valueAlloc(std.testing.allocator, parsed.value, .{});
+    defer std.testing.allocator.free(out);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\"a\":1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\"d\":\"e\"") != null);
 }

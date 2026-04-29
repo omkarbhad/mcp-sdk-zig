@@ -172,6 +172,22 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(http_server_exe);
     cookbook_step.dependOn(&http_server_exe.step);
 
+    const ws_smoke_module = b.createModule(.{
+        .root_source_file = b.path("src/mcp-cookbook/ws_smoke.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    ws_smoke_module.addImport("mcp", mcp);
+    ws_smoke_module.addImport("mcp-schema", schema);
+    ws_smoke_module.addImport("mcp-async", mcp_async);
+    ws_smoke_module.addImport("mcp-server", mcp_server);
+    const ws_smoke_exe = b.addExecutable(.{
+        .name = "ws-smoke",
+        .root_module = ws_smoke_module,
+    });
+    b.installArtifact(ws_smoke_exe);
+    cookbook_step.dependOn(&ws_smoke_exe.step);
+
     // -----------------------------------------------------------------
     // Cookbook integration step — actually runs the smoke binaries so
     // they can't silently rot. http-smoke + sse-smoke self-assert and

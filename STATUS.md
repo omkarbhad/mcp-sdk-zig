@@ -116,6 +116,21 @@ The cancellation/concurrency story is proven by `mcp-test/cancel_in_flight.zig`:
   cleaner once stdlib exposes it.
 - **`std.time.timestamp` placeholder in `auth.zig`.** Production
   binaries must overwrite `now_fn` with a clock backed by their `Io`.
+- *(closed)* **Typed `Meta`.** `_meta` carrier is now a typed wrapper
+  with `getString` / `getInt` / `has` accessors instead of opaque
+  `RawValue`, plus pass-through serde for unknown keys.
+- *(closed)* **Full `elicitation_schema` typed surface.** Mirrors
+  rmcp's `model/elicitation_schema.rs`: `StringSchema` (with format,
+  length), `NumberSchema` / `IntegerSchema` (with min/max/default),
+  `BooleanSchema`, single-select + multi-select enums in titled
+  (oneOf/anyOf with const+title pairs) and untitled forms, top-level
+  `ElicitationSchema` with property entries, plus a `Builder` for
+  ergonomic construction.
+- **Real condvar long-poll** is BLOCKED: Zig 0.16 stdlib has no
+  `std.Thread.Mutex` / `Condition` / `Futex` — they all moved to
+  `std.Io`. Pulling `std.Io` into core breaks the layer boundary, and
+  the spin-wait we have is correct (just CPU-busy on idle long-polls).
+  Wait for stdlib.
 - *(closed)* **Tools/resources/prompts list-changed helpers.**
   `Server.notifyToolsListChanged` / `notifyResourcesListChanged` /
   `notifyPromptsListChanged` emit the spec'd no-param notifications;
