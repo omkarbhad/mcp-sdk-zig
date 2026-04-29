@@ -40,6 +40,34 @@ pub const ToolEntry = struct {
     invoke: ToolFn,
 };
 
+/// Callback signature for `resources/read`. Returns the contents the server
+/// should send for the requested URI.
+pub const ResourceReadFn = *const fn (
+    ctx: *anyopaque,
+    arena: std.mem.Allocator,
+    uri: []const u8,
+) anyerror!schema.ReadResourceResult;
+
+pub const ResourceEntry = struct {
+    descriptor: schema.Resource,
+    ctx: *anyopaque,
+    read: ResourceReadFn,
+};
+
+/// Callback signature for `prompts/get`. Returns the prompt body the server
+/// should send back to the client.
+pub const PromptGetFn = *const fn (
+    ctx: *anyopaque,
+    arena: std.mem.Allocator,
+    arguments: ?std.json.Value,
+) anyerror!schema.GetPromptResult;
+
+pub const PromptEntry = struct {
+    descriptor: schema.Prompt,
+    ctx: *anyopaque,
+    get: PromptGetFn,
+};
+
 pub const ServerInfo = struct {
     implementation: schema.Implementation,
     capabilities: schema.ServerCapabilities = .{},
@@ -53,6 +81,8 @@ pub const Server = struct {
     state: State = .uninitialised,
     negotiated_version: ?schema.ProtocolVersion = null,
     tools: std.ArrayListUnmanaged(ToolEntry) = .empty,
+    resources: std.ArrayListUnmanaged(ResourceEntry) = .empty,
+    prompts: std.ArrayListUnmanaged(PromptEntry) = .empty,
 
     /// Inline handler structs. Their addresses must be stable, so they live
     /// as fields on `Server`.
@@ -64,6 +94,10 @@ pub const Server = struct {
         ping: PingHandler = .{},
         list_tools: ListToolsHandler = .{},
         call_tool: CallToolHandler = .{},
+        list_resources: ListResourcesHandler = .{},
+        read_resource: ReadResourceHandler = .{},
+        list_prompts: ListPromptsHandler = .{},
+        get_prompt: GetPromptHandler = .{},
     };
 
     pub fn init(allocator: std.mem.Allocator, info: ServerInfo) Server {
@@ -76,23 +110,33 @@ pub const Server = struct {
 
     pub fn deinit(self: *Server) void {
         self.tools.deinit(self.allocator);
+        self.resources.deinit(self.allocator);
+        self.prompts.deinit(self.allocator);
         self.dispatcher.deinit();
     }
 
-    /// Wire the built-in methods. Call once after `init`. Tool registration
-    /// can happen before or after — the registry is read on each
-    /// `tools/list` / `tools/call`.
+    /// Wire the built-in methods. Call once after `init`. Registration of
+    /// tools / resources / prompts can happen before or after — registries
+    /// are read on each request.
     pub fn registerBuiltins(self: *Server) McpError!void {
         self.builtins.initialize.server = self;
         self.builtins.initialized_note.server = self;
         self.builtins.list_tools.server = self;
         self.builtins.call_tool.server = self;
+        self.builtins.list_resources.server = self;
+        self.builtins.read_resource.server = self;
+        self.builtins.list_prompts.server = self;
+        self.builtins.get_prompt.server = self;
 
         try self.dispatcher.registerRequest("initialize", InitializeHandler, &self.builtins.initialize);
         try self.dispatcher.registerNotification("notifications/initialized", InitializedNoteHandler, &self.builtins.initialized_note);
         try self.dispatcher.registerRequest("ping", PingHandler, &self.builtins.ping);
         try self.dispatcher.registerRequest("tools/list", ListToolsHandler, &self.builtins.list_tools);
         try self.dispatcher.registerRequest("tools/call", CallToolHandler, &self.builtins.call_tool);
+        try self.dispatcher.registerRequest("resources/list", ListResourcesHandler, &self.builtins.list_resources);
+        try self.dispatcher.registerRequest("resources/read", ReadResourceHandler, &self.builtins.read_resource);
+        try self.dispatcher.registerRequest("prompts/list", ListPromptsHandler, &self.builtins.list_prompts);
+        try self.dispatcher.registerRequest("prompts/get", GetPromptHandler, &self.builtins.get_prompt);
     }
 
     pub fn registerTool(
@@ -105,6 +149,32 @@ pub const Server = struct {
             .descriptor = descriptor,
             .ctx = ctx,
             .invoke = invoke,
+        });
+    }
+
+    pub fn registerResource(
+        self: *Server,
+        descriptor: schema.Resource,
+        ctx: *anyopaque,
+        read: ResourceReadFn,
+    ) McpError!void {
+        try self.resources.append(self.allocator, .{
+            .descriptor = descriptor,
+            .ctx = ctx,
+            .read = read,
+        });
+    }
+
+    pub fn registerPrompt(
+        self: *Server,
+        descriptor: schema.Prompt,
+        ctx: *anyopaque,
+        get: PromptGetFn,
+    ) McpError!void {
+        try self.prompts.append(self.allocator, .{
+            .descriptor = descriptor,
+            .ctx = ctx,
+            .get = get,
         });
     }
 
@@ -213,6 +283,76 @@ const CallToolHandler = struct {
     }
 };
 
+const ListResourcesHandler = struct {
+    server: ?*Server = null,
+
+    pub const Params = struct { cursor: ?[]const u8 = null };
+    pub const Result = schema.ListResourcesResult;
+
+    pub fn handle(self: *ListResourcesHandler, arena: std.mem.Allocator, _: Params) !Result {
+        const srv = self.server.?;
+        if (srv.requireReady()) |_| return error.NotInitialised;
+
+        const items = try arena.alloc(schema.Resource, srv.resources.items.len);
+        for (srv.resources.items, 0..) |entry, i| items[i] = entry.descriptor;
+        return .{ .resources = items };
+    }
+};
+
+const ReadResourceHandler = struct {
+    server: ?*Server = null,
+
+    pub const Params = schema.ReadResourceRequestParams;
+    pub const Result = schema.ReadResourceResult;
+
+    pub fn handle(self: *ReadResourceHandler, arena: std.mem.Allocator, params: Params) !Result {
+        const srv = self.server.?;
+        if (srv.requireReady()) |_| return error.NotInitialised;
+
+        for (srv.resources.items) |entry| {
+            if (std.mem.eql(u8, entry.descriptor.uri, params.uri)) {
+                return entry.read(entry.ctx, arena, params.uri);
+            }
+        }
+        return error.ResourceNotFound;
+    }
+};
+
+const ListPromptsHandler = struct {
+    server: ?*Server = null,
+
+    pub const Params = struct { cursor: ?[]const u8 = null };
+    pub const Result = schema.ListPromptsResult;
+
+    pub fn handle(self: *ListPromptsHandler, arena: std.mem.Allocator, _: Params) !Result {
+        const srv = self.server.?;
+        if (srv.requireReady()) |_| return error.NotInitialised;
+
+        const items = try arena.alloc(schema.Prompt, srv.prompts.items.len);
+        for (srv.prompts.items, 0..) |entry, i| items[i] = entry.descriptor;
+        return .{ .prompts = items };
+    }
+};
+
+const GetPromptHandler = struct {
+    server: ?*Server = null,
+
+    pub const Params = schema.GetPromptRequestParams;
+    pub const Result = schema.GetPromptResult;
+
+    pub fn handle(self: *GetPromptHandler, arena: std.mem.Allocator, params: Params) !Result {
+        const srv = self.server.?;
+        if (srv.requireReady()) |_| return error.NotInitialised;
+
+        for (srv.prompts.items) |entry| {
+            if (std.mem.eql(u8, entry.descriptor.name, params.name)) {
+                return entry.get(entry.ctx, arena, params.arguments);
+            }
+        }
+        return error.PromptNotFound;
+    }
+};
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -227,12 +367,14 @@ test "fresh server is uninitialised" {
     try testing.expectEqual(State.uninitialised, s.state);
 }
 
-test "registerBuiltins wires the five core methods" {
+test "registerBuiltins wires the core request and notification methods" {
     var s = Server.init(testing.allocator, .{
         .implementation = .{ .name = "x", .version = "0.0.1" },
     });
     defer s.deinit();
     try s.registerBuiltins();
-    try testing.expectEqual(@as(usize, 4), s.dispatcher.request_entries.items.len); // initialize, ping, tools/list, tools/call
+    // initialize, ping, tools/list, tools/call, resources/list,
+    // resources/read, prompts/list, prompts/get
+    try testing.expectEqual(@as(usize, 8), s.dispatcher.request_entries.items.len);
     try testing.expectEqual(@as(usize, 1), s.dispatcher.notification_entries.items.len);
 }

@@ -13,6 +13,7 @@ pub const MemoryPipe = memory_pipe.MemoryPipe;
 pub const connection_roundtrip = @import("connection_roundtrip.zig");
 pub const server_handshake = @import("server_handshake.zig");
 pub const client_server = @import("client_server.zig");
+pub const resources_prompts = @import("resources_prompts.zig");
 
 test {
     std.testing.refAllDecls(@This());

@@ -168,6 +168,39 @@ pub const Client = struct {
     pub fn ping(self: *Client) ClientError!Response(struct {}) {
         return self.request(struct {}, "ping", null);
     }
+
+    pub fn listResources(
+        self: *Client,
+        cursor: ?[]const u8,
+    ) ClientError!Response(schema.ListResourcesResult) {
+        const Params = struct { cursor: ?[]const u8 = null };
+        return self.request(schema.ListResourcesResult, "resources/list", Params{ .cursor = cursor });
+    }
+
+    pub fn readResource(
+        self: *Client,
+        uri: []const u8,
+    ) ClientError!Response(schema.ReadResourceResult) {
+        const params: schema.ReadResourceRequestParams = .{ .uri = uri };
+        return self.request(schema.ReadResourceResult, "resources/read", params);
+    }
+
+    pub fn listPrompts(
+        self: *Client,
+        cursor: ?[]const u8,
+    ) ClientError!Response(schema.ListPromptsResult) {
+        const Params = struct { cursor: ?[]const u8 = null };
+        return self.request(schema.ListPromptsResult, "prompts/list", Params{ .cursor = cursor });
+    }
+
+    pub fn getPrompt(
+        self: *Client,
+        name: []const u8,
+        arguments: ?std.json.Value,
+    ) ClientError!Response(schema.GetPromptResult) {
+        const params: schema.GetPromptRequestParams = .{ .name = name, .arguments = arguments };
+        return self.request(schema.GetPromptResult, "prompts/get", params);
+    }
 };
 
 fn encodeParams(arena: std.mem.Allocator, params: anytype) McpError!?RawValue {
