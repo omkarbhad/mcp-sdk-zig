@@ -12,6 +12,9 @@ pub const LineDecoder = framer.LineDecoder;
 pub const Frame = framer.Frame;
 pub const parseFrameJson = framer.parseFrameJson;
 
+pub const cancellation = @import("cancellation.zig");
+pub const Token = cancellation.Token;
+
 pub const correlation = @import("correlation.zig");
 pub const CorrelationMap = correlation.CorrelationMap;
 pub const Outcome = correlation.Outcome;

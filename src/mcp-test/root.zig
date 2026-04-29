@@ -19,6 +19,7 @@ pub const server_handshake = @import("server_handshake.zig");
 pub const client_server = @import("client_server.zig");
 pub const resources_prompts = @import("resources_prompts.zig");
 pub const concurrent_serve = @import("concurrent_serve.zig");
+pub const cancellation = @import("cancellation.zig");
 
 test {
     std.testing.refAllDecls(@This());

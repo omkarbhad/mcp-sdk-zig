@@ -56,6 +56,12 @@ pub const ListResourcesResult = resource.ListResourcesResult;
 pub const ReadResourceRequestParams = resource.ReadResourceRequestParams;
 pub const ReadResourceResult = resource.ReadResourceResult;
 
+pub const notifications = @import("notifications.zig");
+pub const CancelledNotificationParams = notifications.CancelledNotificationParams;
+pub const ProgressNotificationParams = notifications.ProgressNotificationParams;
+pub const LoggingLevel = notifications.LoggingLevel;
+pub const LoggingMessageNotificationParams = notifications.LoggingMessageNotificationParams;
+
 pub const prompt = @import("prompt.zig");
 pub const Prompt = prompt.Prompt;
 pub const PromptArgument = prompt.PromptArgument;

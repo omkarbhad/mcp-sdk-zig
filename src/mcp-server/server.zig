@@ -83,6 +83,10 @@ pub const Server = struct {
     tools: std.ArrayListUnmanaged(ToolEntry) = .empty,
     resources: std.ArrayListUnmanaged(ResourceEntry) = .empty,
     prompts: std.ArrayListUnmanaged(PromptEntry) = .empty,
+    /// Per-in-flight-request cancellation tokens, keyed by integer
+    /// request id. Populated when a long-running handler calls
+    /// `acquireToken`; consulted by the `notifications/cancelled` handler.
+    request_tokens: std.AutoHashMapUnmanaged(u64, *mcp.Token) = .empty,
 
     /// Inline handler structs. Their addresses must be stable, so they live
     /// as fields on `Server`.
@@ -98,6 +102,7 @@ pub const Server = struct {
         read_resource: ReadResourceHandler = .{},
         list_prompts: ListPromptsHandler = .{},
         get_prompt: GetPromptHandler = .{},
+        cancelled: CancelledHandler = .{},
     };
 
     pub fn init(allocator: std.mem.Allocator, info: ServerInfo) Server {
@@ -112,7 +117,28 @@ pub const Server = struct {
         self.tools.deinit(self.allocator);
         self.resources.deinit(self.allocator);
         self.prompts.deinit(self.allocator);
+        self.request_tokens.deinit(self.allocator);
         self.dispatcher.deinit();
+    }
+
+    /// Register a cancellation token against `id` so a subsequent
+    /// `notifications/cancelled` for that id flips it. Long-running
+    /// handlers call this at the top, store the token on the stack, and
+    /// poll `token.isCancelled()` at yield points. They must call
+    /// `releaseToken` before returning.
+    pub fn acquireToken(self: *Server, id: schema.RequestId, token: *mcp.Token) McpError!void {
+        const key = idKey(id) orelse return;
+        try self.request_tokens.put(self.allocator, key, token);
+    }
+
+    pub fn releaseToken(self: *Server, id: schema.RequestId) void {
+        const key = idKey(id) orelse return;
+        _ = self.request_tokens.remove(key);
+    }
+
+    fn cancelToken(self: *Server, id: schema.RequestId) void {
+        const key = idKey(id) orelse return;
+        if (self.request_tokens.get(key)) |t| t.cancel();
     }
 
     /// Wire the built-in methods. Call once after `init`. Registration of
@@ -137,6 +163,9 @@ pub const Server = struct {
         try self.dispatcher.registerRequest("resources/read", ReadResourceHandler, &self.builtins.read_resource);
         try self.dispatcher.registerRequest("prompts/list", ListPromptsHandler, &self.builtins.list_prompts);
         try self.dispatcher.registerRequest("prompts/get", GetPromptHandler, &self.builtins.get_prompt);
+
+        self.builtins.cancelled.server = self;
+        try self.dispatcher.registerNotification(schema.notifications.method_cancelled, CancelledHandler, &self.builtins.cancelled);
     }
 
     pub fn registerTool(
@@ -353,6 +382,27 @@ const GetPromptHandler = struct {
     }
 };
 
+const CancelledHandler = struct {
+    server: ?*Server = null,
+
+    pub const Params = schema.CancelledNotificationParams;
+
+    pub fn handle(self: *CancelledHandler, _: std.mem.Allocator, params: Params) !void {
+        const srv = self.server.?;
+        srv.cancelToken(params.requestId);
+    }
+};
+
+// Map a JSON-RPC `RequestId` (string or integer) to the internal u64 key
+// space used by `request_tokens`. Returns null for negative integers and
+// non-numeric string ids — those simply won't be cancellable.
+fn idKey(id: schema.RequestId) ?u64 {
+    return switch (id) {
+        .integer => |i| if (i < 0) null else @intCast(i),
+        .string => |s| std.fmt.parseInt(u64, s, 10) catch null,
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -376,5 +426,6 @@ test "registerBuiltins wires the core request and notification methods" {
     // initialize, ping, tools/list, tools/call, resources/list,
     // resources/read, prompts/list, prompts/get
     try testing.expectEqual(@as(usize, 8), s.dispatcher.request_entries.items.len);
-    try testing.expectEqual(@as(usize, 1), s.dispatcher.notification_entries.items.len);
+    // notifications/initialized + notifications/cancelled
+    try testing.expectEqual(@as(usize, 2), s.dispatcher.notification_entries.items.len);
 }
