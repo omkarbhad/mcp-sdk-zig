@@ -26,6 +26,12 @@ pub const auth = @import("auth.zig");
 pub const ClientCredentialsManager = auth.ClientCredentialsManager;
 pub const ClientCredentialsConfig = auth.ClientCredentialsConfig;
 
+pub const pkce = @import("pkce.zig");
+pub const PkcePair = pkce.PkcePair;
+pub const RandomSource = pkce.RandomSource;
+pub const RegistrationRequest = pkce.RegistrationRequest;
+pub const RegistrationResponse = pkce.RegistrationResponse;
+
 pub const sse = @import("sse.zig");
 pub const SseEvent = sse.Event;
 pub const SseParser = sse.Parser;
