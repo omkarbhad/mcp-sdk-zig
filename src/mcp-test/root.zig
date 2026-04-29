@@ -20,6 +20,7 @@ pub const client_server = @import("client_server.zig");
 pub const resources_prompts = @import("resources_prompts.zig");
 pub const concurrent_serve = @import("concurrent_serve.zig");
 pub const cancellation = @import("cancellation.zig");
+pub const progress_logging = @import("progress_logging.zig");
 
 test {
     std.testing.refAllDecls(@This());

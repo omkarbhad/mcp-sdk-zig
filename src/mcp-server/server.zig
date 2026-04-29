@@ -74,6 +74,19 @@ pub const ServerInfo = struct {
     instructions: ?[]const u8 = null,
 };
 
+pub const Outbound = struct {
+    ctx: *anyopaque,
+    notify_fn: *const fn (
+        ctx: *anyopaque,
+        method: []const u8,
+        params: ?schema.RawValue,
+    ) mcp.McpError!void,
+
+    pub fn notify(self: Outbound, method: []const u8, params: ?schema.RawValue) mcp.McpError!void {
+        return self.notify_fn(self.ctx, method, params);
+    }
+};
+
 pub const Server = struct {
     allocator: std.mem.Allocator,
     info: ServerInfo,
@@ -87,6 +100,13 @@ pub const Server = struct {
     /// request id. Populated when a long-running handler calls
     /// `acquireToken`; consulted by the `notifications/cancelled` handler.
     request_tokens: std.AutoHashMapUnmanaged(u64, *mcp.Token) = .empty,
+    /// Optional outbound channel — set by the runtime so handlers can
+    /// emit progress / logging notifications back to the peer. Null on a
+    /// server that hasn't been bound to a connection yet.
+    outbound: ?Outbound = null,
+    /// Current minimum logging level the peer wants to see; defaults to
+    /// `info`. Set via `logging/setLevel`.
+    min_log_level: schema.LoggingLevel = .info,
 
     /// Inline handler structs. Their addresses must be stable, so they live
     /// as fields on `Server`.
@@ -103,6 +123,7 @@ pub const Server = struct {
         list_prompts: ListPromptsHandler = .{},
         get_prompt: GetPromptHandler = .{},
         cancelled: CancelledHandler = .{},
+        set_level: SetLevelHandler = .{},
     };
 
     pub fn init(allocator: std.mem.Allocator, info: ServerInfo) Server {
@@ -166,6 +187,51 @@ pub const Server = struct {
 
         self.builtins.cancelled.server = self;
         try self.dispatcher.registerNotification(schema.notifications.method_cancelled, CancelledHandler, &self.builtins.cancelled);
+
+        self.builtins.set_level.server = self;
+        try self.dispatcher.registerRequest(schema.notifications.method_set_level, SetLevelHandler, &self.builtins.set_level);
+    }
+
+    /// Bind the server to its outbound connection. After this, handlers
+    /// can call `sendProgress` / `sendLog` to emit notifications back to
+    /// the peer.
+    pub fn bindOutbound(self: *Server, outbound: Outbound) void {
+        self.outbound = outbound;
+    }
+
+    /// Convenience binder over a `mcp.Connection`. The connection must
+    /// outlive the server.
+    pub fn bindConnection(self: *Server, connection: *mcp.Connection) void {
+        self.outbound = .{
+            .ctx = connection,
+            .notify_fn = connectionNotify,
+        };
+    }
+
+    /// Emit a progress notification. No-op if no outbound is bound.
+    pub fn sendProgress(self: *Server, params: schema.ProgressNotificationParams) mcp.McpError!void {
+        const out = self.outbound orelse return;
+        var buf: std.heap.ArenaAllocator = .init(self.allocator);
+        defer buf.deinit();
+        const bytes = std.json.Stringify.valueAlloc(buf.allocator(), params, .{ .emit_null_optional_fields = false }) catch
+            return error.OutOfMemory;
+        const v = std.json.parseFromSliceLeaky(std.json.Value, buf.allocator(), bytes, .{}) catch
+            return error.OutOfMemory;
+        try out.notify(schema.notifications.method_progress, .{ .value = v });
+    }
+
+    /// Emit a logging-message notification at `level`. Suppressed if the
+    /// peer has set a higher minimum level via `logging/setLevel`.
+    pub fn sendLog(self: *Server, params: schema.LoggingMessageNotificationParams) mcp.McpError!void {
+        if (@intFromEnum(params.level) < @intFromEnum(self.min_log_level)) return;
+        const out = self.outbound orelse return;
+        var buf: std.heap.ArenaAllocator = .init(self.allocator);
+        defer buf.deinit();
+        const bytes = std.json.Stringify.valueAlloc(buf.allocator(), params, .{ .emit_null_optional_fields = false }) catch
+            return error.OutOfMemory;
+        const v = std.json.parseFromSliceLeaky(std.json.Value, buf.allocator(), bytes, .{}) catch
+            return error.OutOfMemory;
+        try out.notify(schema.notifications.method_logging_message, .{ .value = v });
     }
 
     pub fn registerTool(
@@ -393,6 +459,18 @@ const CancelledHandler = struct {
     }
 };
 
+const SetLevelHandler = struct {
+    server: ?*Server = null,
+
+    pub const Params = schema.notifications.SetLevelRequestParams;
+    pub const Result = void;
+
+    pub fn handle(self: *SetLevelHandler, _: std.mem.Allocator, params: Params) !void {
+        const srv = self.server.?;
+        srv.min_log_level = params.level;
+    }
+};
+
 // Map a JSON-RPC `RequestId` (string or integer) to the internal u64 key
 // space used by `request_tokens`. Returns null for negative integers and
 // non-numeric string ids — those simply won't be cancellable.
@@ -401,6 +479,15 @@ fn idKey(id: schema.RequestId) ?u64 {
         .integer => |i| if (i < 0) null else @intCast(i),
         .string => |s| std.fmt.parseInt(u64, s, 10) catch null,
     };
+}
+
+fn connectionNotify(
+    ctx: *anyopaque,
+    method: []const u8,
+    params: ?schema.RawValue,
+) mcp.McpError!void {
+    const conn: *mcp.Connection = @ptrCast(@alignCast(ctx));
+    return conn.sendNotification(method, params);
 }
 
 // ---------------------------------------------------------------------------
@@ -425,7 +512,9 @@ test "registerBuiltins wires the core request and notification methods" {
     try s.registerBuiltins();
     // initialize, ping, tools/list, tools/call, resources/list,
     // resources/read, prompts/list, prompts/get
-    try testing.expectEqual(@as(usize, 8), s.dispatcher.request_entries.items.len);
+    // initialize, ping, tools/list, tools/call, resources/list,
+    // resources/read, prompts/list, prompts/get, logging/setLevel
+    try testing.expectEqual(@as(usize, 9), s.dispatcher.request_entries.items.len);
     // notifications/initialized + notifications/cancelled
     try testing.expectEqual(@as(usize, 2), s.dispatcher.notification_entries.items.len);
 }

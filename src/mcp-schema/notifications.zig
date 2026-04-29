@@ -81,6 +81,12 @@ pub const LoggingMessageNotificationParams = struct {
     data: RawValue,
 };
 
+pub const SetLevelRequestParams = struct {
+    level: LoggingLevel,
+};
+
+pub const method_set_level: []const u8 = "logging/setLevel";
+
 test "CancelledNotificationParams round-trips with integer id" {
     const src =
         \\{"requestId":42,"reason":"timeout"}
