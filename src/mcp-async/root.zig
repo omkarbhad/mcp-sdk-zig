@@ -13,6 +13,9 @@ pub const child = @import("child.zig");
 pub const Child = child.Child;
 pub const SpawnOptions = child.SpawnOptions;
 
+pub const streamable_http_client = @import("streamable_http_client.zig");
+pub const StreamableHttpClient = streamable_http_client.StreamableHttpClient;
+
 pub const serve_loop = @import("serve_loop.zig");
 pub const ServeLoop = serve_loop.ServeLoop;
 pub const SharedConnection = serve_loop.SharedConnection;
