@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const ContentBlock = @import("content.zig").ContentBlock;
+const metadata = @import("metadata.zig");
 
 pub const PromptArgument = struct {
     name: []const u8,
@@ -15,6 +16,7 @@ pub const Prompt = struct {
     title: ?[]const u8 = null,
     description: ?[]const u8 = null,
     arguments: ?[]const PromptArgument = null,
+    icons: ?[]const metadata.Icon = null,
 };
 
 pub const Role = enum {

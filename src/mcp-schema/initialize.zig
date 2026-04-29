@@ -5,6 +5,7 @@
 const std = @import("std");
 const ProtocolVersion = @import("version.zig").ProtocolVersion;
 const caps = @import("capabilities.zig");
+const metadata = @import("metadata.zig");
 
 /// Self-description of either peer (name + version, plus optional metadata).
 pub const Implementation = struct {
@@ -13,6 +14,7 @@ pub const Implementation = struct {
     title: ?[]const u8 = null,
     description: ?[]const u8 = null,
     websiteUrl: ?[]const u8 = null,
+    icons: ?[]const metadata.Icon = null,
 };
 
 /// Params of the `initialize` request sent by the client.

@@ -6,6 +6,7 @@
 //! style (no `type` discriminator) since that matches the spec.
 
 const std = @import("std");
+const metadata = @import("metadata.zig");
 
 pub const Resource = struct {
     uri: []const u8,
@@ -14,6 +15,8 @@ pub const Resource = struct {
     description: ?[]const u8 = null,
     mimeType: ?[]const u8 = null,
     size: ?u64 = null,
+    annotations: ?metadata.Annotations = null,
+    icons: ?[]const metadata.Icon = null,
 };
 
 pub const ResourceTemplate = struct {
@@ -22,6 +25,8 @@ pub const ResourceTemplate = struct {
     title: ?[]const u8 = null,
     description: ?[]const u8 = null,
     mimeType: ?[]const u8 = null,
+    annotations: ?metadata.Annotations = null,
+    icons: ?[]const metadata.Icon = null,
 };
 
 /// Untagged on the wire: the `text` vs `blob` field decides the variant.

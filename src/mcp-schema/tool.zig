@@ -4,15 +4,20 @@
 const std = @import("std");
 const RawValue = @import("serde_util.zig").RawValue;
 const ContentBlock = @import("content.zig").ContentBlock;
+const metadata = @import("metadata.zig");
 
 /// Static description of a tool the server exposes. `inputSchema` is a raw
-/// JSON Schema object — we don't introspect it here.
+/// JSON Schema object — we don't introspect it here. Optional `annotations`
+/// and `execution` carry MCP UI hints + task-support mode.
 pub const Tool = struct {
     name: []const u8,
     description: ?[]const u8 = null,
     title: ?[]const u8 = null,
     inputSchema: RawValue,
     outputSchema: ?RawValue = null,
+    annotations: ?metadata.ToolAnnotations = null,
+    execution: ?metadata.ToolExecution = null,
+    icons: ?[]const metadata.Icon = null,
 };
 
 /// Params of a `tools/call` request.

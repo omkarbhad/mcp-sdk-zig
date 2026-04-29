@@ -69,6 +69,15 @@ pub const CompleteRequestParams = completion.CompleteRequestParams;
 pub const CompletionInfo = completion.CompletionInfo;
 pub const CompleteResult = completion.CompleteResult;
 
+pub const metadata = @import("metadata.zig");
+pub const Annotations = metadata.Annotations;
+pub const Icon = metadata.Icon;
+pub const IconTheme = metadata.IconTheme;
+pub const ToolAnnotations = metadata.ToolAnnotations;
+pub const ToolExecution = metadata.ToolExecution;
+pub const TaskSupport = metadata.TaskSupport;
+pub const Meta = metadata.Meta;
+
 pub const sampling = @import("sampling.zig");
 pub const SamplingMessage = sampling.SamplingMessage;
 pub const ContextInclusion = sampling.ContextInclusion;
