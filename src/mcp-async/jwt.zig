@@ -18,6 +18,30 @@ const std = @import("std");
 pub const ClientAssertionType: []const u8 =
     "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
+/// Pluggable signer. The built-in `Es256Signer` covers ES256; users
+/// who need RS256 / EdDSA / etc. plug in their own (e.g. via OpenSSL
+/// FFI). The signer is given the canonical signing input
+/// (`base64url(header) + "." + base64url(payload)`) and returns the
+/// raw signature bytes — base64url-no-pad encoding is done by the
+/// caller of `signCustom`.
+pub const Signer = struct {
+    ctx: *anyopaque,
+    /// Algorithm identifier that goes into the JWT header (`alg`).
+    /// Examples: "ES256", "RS256", "EdDSA".
+    alg: []const u8,
+    /// Optional `kid` for the header.
+    kid: ?[]const u8 = null,
+    sign_fn: *const fn (
+        ctx: *anyopaque,
+        allocator: std.mem.Allocator,
+        signing_input: []const u8,
+    ) anyerror![]u8,
+
+    fn sign(self: Signer, allocator: std.mem.Allocator, signing_input: []const u8) ![]u8 {
+        return self.sign_fn(self.ctx, allocator, signing_input);
+    }
+};
+
 pub const Es256Key = struct {
     /// 32-byte raw private scalar (the standard P-256 secret key
     /// encoding). DER / PKCS#8 wrappers must be unwrapped first.
@@ -99,6 +123,41 @@ fn b64Url(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
     const out = try allocator.alloc(u8, enc.calcSize(input.len));
     _ = enc.encode(out, input);
     return out;
+}
+
+/// Sign with a user-supplied `Signer`. Use this for RS256, EdDSA, or
+/// any algorithm not built in. The signer's `alg` and `kid` fields go
+/// into the header.
+pub fn signCustom(
+    allocator: std.mem.Allocator,
+    signer: Signer,
+    claims: Claims,
+) ![]u8 {
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const Header = struct {
+        alg: []const u8,
+        typ: []const u8 = "JWT",
+        kid: ?[]const u8 = null,
+    };
+    const header: Header = .{ .alg = signer.alg, .kid = signer.kid };
+    const header_json = try std.json.Stringify.valueAlloc(a, header, .{
+        .emit_null_optional_fields = false,
+    });
+    const header_b64 = try b64Url(a, header_json);
+
+    const payload_json = try std.json.Stringify.valueAlloc(a, claims, .{
+        .emit_null_optional_fields = false,
+    });
+    const payload_b64 = try b64Url(a, payload_json);
+
+    const signing_input = try std.fmt.allocPrint(a, "{s}.{s}", .{ header_b64, payload_b64 });
+    const sig_bytes = try signer.sign(a, signing_input);
+    const sig_b64 = try b64Url(a, sig_bytes);
+
+    return std.fmt.allocPrint(allocator, "{s}.{s}.{s}", .{ header_b64, payload_b64, sig_b64 });
 }
 
 // ---------------------------------------------------------------------------

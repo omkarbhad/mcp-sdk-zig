@@ -35,6 +35,18 @@ pub const RegistrationResponse = pkce.RegistrationResponse;
 pub const jwt = @import("jwt.zig");
 pub const Es256Key = jwt.Es256Key;
 pub const JwtClaims = jwt.Claims;
+pub const JwtSigner = jwt.Signer;
+
+pub const auth_code_flow = @import("auth_code_flow.zig");
+pub const AuthorizeUrlBuilder = auth_code_flow.AuthorizeUrlBuilder;
+pub const Callback = auth_code_flow.Callback;
+pub const TokenExchangeRequest = auth_code_flow.TokenExchangeRequest;
+pub const RefreshRequest = auth_code_flow.RefreshRequest;
+pub const TokenResponse = auth_code_flow.TokenResponse;
+
+pub const websocket = @import("websocket.zig");
+pub const WsServerTransport = websocket.ServerTransport;
+pub const WsClientTransport = websocket.ClientTransport;
 
 pub const sse = @import("sse.zig");
 pub const SseEvent = sse.Event;

@@ -5,7 +5,7 @@ correctness items landed. Update this file when surface changes.
 
 ## Tests
 
-- `zig build test` — 178 tests across 7 modules, deterministic.
+- `zig build test` — 184 tests across 7 modules, deterministic.
 - `zig build cookbook-test` — runs the four self-asserting smoke binaries:
   - `http-smoke` (HTTP request/response over a real loopback socket)
   - `sse-smoke` (multi-frame SSE response with notifications)
@@ -88,8 +88,21 @@ The cancellation/concurrency story is proven by `mcp-test/cancel_in_flight.zig`:
   known body length. Fixed by passing `keep_alive = false` on the 405
   / 400 paths so the connection closes cleanly rather than reusing.
   External-SDK cross-testing (mcp-rust-sdk client, wrk) is still TODO.
-- **RS256 JWT.** Only ES256 is implemented; rare for OAuth client auth
-  but spec-permitted. RSA in `std.crypto` is heavier to wire.
+- *(closed)* **Pluggable JWT signer.** Built-in ES256 still ships; for
+  RS256 / EdDSA / etc. callers supply their own `jwt.Signer` (algorithm
+  identifier + sign callback). Zig 0.16 stdlib has no RSA, so RS256
+  needs an external dep — the signer interface lets users plug one in
+  without forking this SDK.
+- *(closed)* **Authorization-code flow.** `auth_code_flow.zig` ships
+  `AuthorizeUrlBuilder` (URL construction with PKCE), `awaitCallback`
+  (one-shot localhost listener that captures `code`/`state` from the
+  redirect), `exchangeCode` (POST to token endpoint with verifier),
+  and `refreshToken` (refresh-token grant).
+- *(closed)* **WebSocket transport.** Server side wraps
+  `std.http.Server.WebSocket` from `respondWebSocket`. Client side
+  does its own RFC 6455 handshake (Sec-WebSocket-Key/-Accept SHA-1
+  validation), sends masked frames per §5.3, and handles fragmented
+  messages + auto-pong on inbound pings.
 - **GET long-poll uses spin-wait.** A real condvar needs `std.Io`'s
   futex. The bounded spin (50M iterations, ~tens of ms) is correct but
   CPU-busy on idle long-polls; once `std.Thread.Mutex` lands or we
