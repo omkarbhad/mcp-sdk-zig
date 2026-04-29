@@ -154,4 +154,40 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(sse_smoke_exe);
     cookbook_step.dependOn(&sse_smoke_exe.step);
+
+    // -----------------------------------------------------------------
+    // Cookbook integration step — actually runs the smoke binaries so
+    // they can't silently rot. http-smoke + sse-smoke self-assert and
+    // exit 0 / non-zero. The stdio servers (echo-server, calc-server)
+    // are exercised via piped JSON-RPC; we just check the binaries
+    // run to clean EOF with exit 0.
+    // -----------------------------------------------------------------
+
+    const cookbook_test_step = b.step("cookbook-test", "Run cookbook smoke binaries");
+
+    const run_http_smoke = b.addRunArtifact(http_smoke_exe);
+    run_http_smoke.expectExitCode(0);
+    cookbook_test_step.dependOn(&run_http_smoke.step);
+
+    const run_sse_smoke = b.addRunArtifact(sse_smoke_exe);
+    run_sse_smoke.expectExitCode(0);
+    cookbook_test_step.dependOn(&run_sse_smoke.step);
+
+    // Pipe a single JSON-RPC frame into echo-server / calc-server so we
+    // exercise the stdio path. Each server reads to EOF and exits 0.
+    const echo_input =
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}
+    ;
+    const run_echo_server = b.addRunArtifact(echo_server_exe);
+    run_echo_server.setStdIn(.{ .bytes = b.dupe(echo_input) });
+    run_echo_server.expectExitCode(0);
+    cookbook_test_step.dependOn(&run_echo_server.step);
+
+    const calc_input =
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}
+    ;
+    const run_calc_server = b.addRunArtifact(calc_server_exe);
+    run_calc_server.setStdIn(.{ .bytes = b.dupe(calc_input) });
+    run_calc_server.expectExitCode(0);
+    cookbook_test_step.dependOn(&run_calc_server.step);
 }

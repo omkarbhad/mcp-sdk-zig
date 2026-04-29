@@ -1,0 +1,129 @@
+# mcp-sdk-zig — implementation status
+
+Snapshot of what's shipped, what's deferred, and where the audit-flagged
+correctness items landed. Update this file when surface changes.
+
+## Tests
+
+- `zig build test` — 176 tests across 7 modules, deterministic.
+- `zig build cookbook-test` — runs the four cookbook binaries:
+  - `http-smoke` (HTTP request/response over a real loopback socket)
+  - `sse-smoke` (multi-frame SSE response with notifications)
+  - `echo-server` / `calc-server` (stdin EOF → clean exit)
+- `zig build install` — produces `zig-out/bin/{echo-server,calc-server,http-smoke,sse-smoke}`.
+
+## Module surface
+
+| Module        | Files | Highlights                                                    |
+| ------------- | ----- | ------------------------------------------------------------- |
+| `mcp-schema`  | 13    | rpc envelopes, errors, version, capabilities, initialize, content, tool, resource, prompt, sampling, roots, elicitation, completion, notifications, metadata |
+| `mcp`         | 6     | framer, transport vtable + frame encoder, correlation map, Connection pump, cancellation tokens, task manager |
+| `mcp-async`   | 11    | FileTransport, Child (subprocess), ServeLoop + SharedConnection, BufferTransport, StreamableHttpClient + StreamableHttpServer, SSE parser + cache, OAuth client-credentials, PKCE + dynamic registration, ES256 JWT |
+| `mcp-server`  | 2     | Dispatcher, Server with state machine + tools/resources/prompts/templates/completion registries + cancellation token registry + outbound notification helpers |
+| `mcp-client`  | 1     | Typed Client with every standard method                       |
+| `mcp-macros`  | 1     | Comptime `defineTool` + JSON-Schema generator                 |
+| `mcp-test`    | 8     | Memory pipes, conformance vectors, end-to-end suites          |
+
+## Original 12-step plan
+
+| #  | Item | Status |
+|----|------|--------|
+| 1  | Cancellation tokens + `notifications/cancelled` | ✅ |
+| 2  | Progress + logging notifications + `logging/setLevel` | ✅ |
+| 3  | Sampling + roots + elicitation request types | ✅ |
+| 4  | Subscriptions + resource templates + completion | ✅ |
+| 5  | Annotations + Icons + ToolAnnotations + ToolExecution | ✅ |
+| 6  | Child-process transport | ✅ |
+| 7  | Comptime tool macros | ✅ |
+| 8  | HTTP client + server | ✅ |
+| 9  | OAuth (client-credentials + PKCE + dynamic reg + ES256 JWT) | ✅ |
+| 10 | Conformance vectors | ✅ (22 tests) |
+| 11 | README + STATUS | ✅ |
+| 12 | SSE | ✅ (parser, cache, multi-frame responses, GET long-poll) |
+
+## Audit checklist
+
+| Item | Status |
+|------|--------|
+| §40 cancellation token tree | ✅ atomic-bool tree with parent links |
+| §41 drain-on-close | ✅ `ServeLoop.stopWithDrain` waits for task-manager pendingCount → 0 |
+| §43 task manager | ✅ fixed worker pool, queue-full → inline fallback, drain on shutdown |
+| §90 SSE replay cache | ✅ `LastEventIdBeforeCacheFront` error instead of saturating-sub silent drop |
+| §95 decoder error taxonomy | ✅ EOF / Malformed / Oversize distinct |
+| §96 unknown method → -32601, not session-fatal | ✅ |
+| §102 cancelled-request response invariant | ✅ |
+| §104–108 OAuth invariants | ✅ missing `expires_in` treated as already-expired; single critical section around read+check+refresh+save |
+| §111 double-timeout race | N/A (single cancellation primitive) |
+| §113 ID overflow | ✅ `max_int_id = i64.maxInt` |
+| §117 ping during handshake | ✅ |
+| §120 CR/LF normalization | ✅ |
+| §128 writer side never via borrowed pointer | ✅ all writers go through Connection's Sync hook |
+| §132 distinct error taxonomy | ✅ |
+
+## End-to-end coverage
+
+The cancellation/concurrency story is proven by `mcp-test/cancel_in_flight.zig`:
+
+1. Server runs a `Connection` with a `TaskManager` and a `ServeLoop` reader thread.
+2. A "slow" tool registers a token under the request id and spins.
+3. Client sends `tools/call` then immediately sends `notifications/cancelled`.
+4. The reader thread parses the cancel notification while the worker thread
+   is still spinning, flips the token, and the handler returns
+   `isError=true`.
+
+5/5 deterministic over stress runs.
+
+## Knowingly deferred
+
+- **HTTP server validation against external clients.** The smoke binaries
+  exercise loopback. A pass with `curl`, `mcp-rust-sdk`'s client, and
+  `wrk` would surface anything unsanitized.
+- **RS256 JWT.** Only ES256 is implemented; rare for OAuth client auth
+  but spec-permitted. RSA in `std.crypto` is heavier to wire.
+- **GET long-poll uses spin-wait.** A real condvar needs `std.Io`'s
+  futex. The bounded spin (50M iterations, ~tens of ms) is correct but
+  CPU-busy on idle long-polls; once `std.Thread.Mutex` lands or we
+  thread `Io` through, switch to a futex.
+- **Cookbook ports are hard-coded.** They occasionally collide with
+  prior crashed processes; `zig build cookbook-test` avoids this by
+  bumping numbers, but a long-running CI box might still hit
+  `AddressInUse`. A real fix needs reading the bound port from the
+  socket — `std.Io.net` doesn't expose it publicly in 0.16.
+- **`std.time.timestamp` placeholder in `auth.zig`.** Production
+  binaries must overwrite `now_fn` with a clock backed by their `Io`.
+- **Tools/list/changed notifications, server-side.** Server has the
+  capability flag and the `notifications/tools/list_changed` method
+  constant; emitting it on dynamic tool registration is one helper
+  away.
+
+## Repo layout
+
+```
+build.zig           Module graph + cookbook + cookbook-test + test
+build.zig.zon       .mcp package
+LICENSE             MIT
+README.md           Quick-start + module table
+STATUS.md           This file
+src/
+  mcp-schema/       Wire types
+  mcp/              Protocol core
+  mcp-async/        I/O, transports, OAuth, SSE
+  mcp-server/       Server runtime
+  mcp-client/       Client runtime
+  mcp-macros/       Comptime helpers
+  mcp-test/         Test fixtures + suites
+  mcp-cookbook/     Runnable example binaries
+```
+
+## How to extend
+
+- **Add a new request method to the server**: write a handler struct
+  with `pub const Params`, `pub const Result`, `pub fn handle`, then
+  `dispatcher.registerRequest(method, Handler, &instance)`. See
+  `Server.registerBuiltins` in `mcp-server/server.zig` for the pattern.
+- **Add a new notification**: same shape but `Result` is omitted and
+  use `registerNotification`.
+- **Add a typed client convenience method**: append to `Client` in
+  `mcp-client/client.zig` — one-liner around `self.request(Result, method, params)`.
+- **Add a tool with auto-derived schema**: `mcp_macros.defineTool(YourTool, arena, .{ .name = "..." })`. The handler's
+  `Params` struct becomes the JSON Schema.

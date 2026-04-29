@@ -82,7 +82,7 @@ pub fn main(init: std.process.Init) !void {
         .arena = &arena,
     };
 
-    const port: u16 = 47715;
+    const port: u16 = 47720;
     var http_server = try mcp_async.StreamableHttpServer.init(gpa, io, .{ .port = port }, &shared, factory);
     defer http_server.deinit();
 
