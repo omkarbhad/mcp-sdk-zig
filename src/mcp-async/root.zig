@@ -32,6 +32,10 @@ pub const RandomSource = pkce.RandomSource;
 pub const RegistrationRequest = pkce.RegistrationRequest;
 pub const RegistrationResponse = pkce.RegistrationResponse;
 
+pub const jwt = @import("jwt.zig");
+pub const Es256Key = jwt.Es256Key;
+pub const JwtClaims = jwt.Claims;
+
 pub const sse = @import("sse.zig");
 pub const SseEvent = sse.Event;
 pub const SseParser = sse.Parser;
