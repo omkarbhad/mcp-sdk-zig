@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const mcp = @import("mcp");
+const auth_mod = @import("auth.zig");
 
 const Transport = mcp.Transport;
 const TransportFrame = mcp.TransportFrame;
@@ -33,6 +34,9 @@ pub const StreamableHttpClient = struct {
     allocator: std.mem.Allocator,
     http: *std.http.Client,
     endpoint: []const u8,
+    /// Optional bearer-token provider. When set, every POST gets an
+    /// `Authorization: Bearer …` header.
+    auth: ?*auth_mod.ClientCredentialsManager = null,
     /// Set once the server returns it on the first response. Subsequent
     /// requests echo it back via the `Mcp-Session-Id` header.
     session_id: ?[]u8 = null,
@@ -49,6 +53,14 @@ pub const StreamableHttpClient = struct {
         endpoint: []const u8,
     ) StreamableHttpClient {
         return .{ .allocator = allocator, .http = http, .endpoint = endpoint };
+    }
+
+    /// Attach an OAuth client-credentials manager to inject bearer tokens.
+    pub fn withAuth(
+        self: *StreamableHttpClient,
+        manager: *auth_mod.ClientCredentialsManager,
+    ) void {
+        self.auth = manager;
     }
 
     pub fn deinit(self: *StreamableHttpClient) void {
@@ -89,13 +101,23 @@ pub const StreamableHttpClient = struct {
     fn post(self: *StreamableHttpClient, payload: []const u8) McpError!void {
         const uri = std.Uri.parse(self.endpoint) catch return error.TransportIo;
 
-        // Build extra headers: Accept + optional session id.
-        var extra_buf: [3]std.http.Header = undefined;
+        // Build extra headers: Accept + optional session id + optional bearer.
+        var extra_buf: [4]std.http.Header = undefined;
         var extra_count: usize = 0;
         extra_buf[extra_count] = .{ .name = "Accept", .value = "application/json, text/event-stream" };
         extra_count += 1;
         if (self.session_id) |sid| {
             extra_buf[extra_count] = .{ .name = session_header, .value = sid };
+            extra_count += 1;
+        }
+        // If we have an auth manager, fetch a token and include it. The
+        // bearer string lives in `bearer_buf` so the slice handed to the
+        // HTTP layer outlives this function call's nested scopes.
+        var bearer_buf: [512]u8 = undefined;
+        if (self.auth) |a| {
+            const token = a.bearerToken() catch return error.TransportIo;
+            const formatted = std.fmt.bufPrint(&bearer_buf, "Bearer {s}", .{token}) catch return error.TransportIo;
+            extra_buf[extra_count] = .{ .name = "Authorization", .value = formatted };
             extra_count += 1;
         }
 

@@ -22,6 +22,10 @@ pub const BufferTransport = buffer_transport.BufferTransport;
 pub const streamable_http_server = @import("streamable_http_server.zig");
 pub const StreamableHttpServer = streamable_http_server.StreamableHttpServer;
 
+pub const auth = @import("auth.zig");
+pub const ClientCredentialsManager = auth.ClientCredentialsManager;
+pub const ClientCredentialsConfig = auth.ClientCredentialsConfig;
+
 pub const serve_loop = @import("serve_loop.zig");
 pub const ServeLoop = serve_loop.ServeLoop;
 pub const SharedConnection = serve_loop.SharedConnection;
