@@ -1,8 +1,14 @@
 //! mcp-test — test fixtures, mock peers, conformance vectors.
 
 const std = @import("std");
+
 pub const mcp = @import("mcp");
 pub const schema = @import("mcp-schema");
+
+pub const memory_pipe = @import("memory_pipe.zig");
+pub const MemoryPipe = memory_pipe.MemoryPipe;
+
+pub const connection_roundtrip = @import("connection_roundtrip.zig");
 
 test {
     std.testing.refAllDecls(@This());

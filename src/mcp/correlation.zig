@@ -1,18 +1,18 @@
 //! Outbound-request → response correlation.
 //!
 //! When a peer sends a request, it allocates a fresh id and parks a slot in
-//! the correlation map. When the matching response arrives, the slot's
-//! `payload` is filled and the registrant retrieves it.
+//! the correlation map. When the matching response arrives, the inbound
+//! parser hands a fully-owned arena and `Outcome` to `complete`; the
+//! requester later calls `take` and receives both, transferring ownership.
 //!
 //! The audit (§102) flags that cancelled requests must still surface their
 //! response (or a synthetic cancel-ack) — this map enforces that by
-//! distinguishing `take` from `discard`. Callers that have given up should
-//! still leave the slot in place so the inbound response is delivered to a
-//! consumer rather than silently dropped on the floor.
+//! distinguishing a live consumer from an abandoned slot. Abandoned slots
+//! still accept `complete` (the response *was* on the wire) but free the
+//! payload immediately.
 //!
-//! IDs come from a `u64` counter that we serialize as a JSON integer. We do
-//! not allow the counter to wrap into the negative `i64` range (audit §113):
-//! the API returns `error.IdSpaceExhausted` once we hit that ceiling.
+//! IDs come from a `u64` counter capped at `i64` max, so external peers
+//! decoding into signed types stay safe (audit §113).
 
 const std = @import("std");
 const schema = @import("mcp-schema");
@@ -22,40 +22,35 @@ pub const RequestId = schema.RequestId;
 pub const ResponseError = schema.ResponseError;
 pub const RawValue = schema.RawValue;
 
-/// Maximum integer id we'll mint. JSON-RPC permits arbitrary integers, but
-/// we cap at `i64` max so external peers that decode into signed types stay
-/// safe (mirroring the audit recommendation for `AtomicU32Provider`).
 pub const max_int_id: u64 = std.math.maxInt(i64);
 
-/// Result of a successful correlated request. Either a parsed result body or
-/// a wire-level error from the peer.
+/// Result of a correlated request. The arena that owns its heap memory
+/// travels with the outcome — see `CompletedOutcome`.
 pub const Outcome = union(enum) {
     result: RawValue,
     err: ResponseError,
 };
 
-/// One outstanding request slot. Owned by the correlation map; populated by
-/// the receive loop, drained by whoever issued the request.
+/// `Outcome` plus the arena that owns any heap memory it points at. The
+/// requester calls `deinit` once it's done reading the payload.
+pub const CompletedOutcome = struct {
+    arena: std.heap.ArenaAllocator,
+    outcome: Outcome,
+
+    pub fn deinit(self: *CompletedOutcome) void {
+        self.arena.deinit();
+    }
+};
+
 const Slot = struct {
-    /// Set once a response arrives. `null` means still pending.
+    arena: ?std.heap.ArenaAllocator = null,
     outcome: ?Outcome = null,
-    /// Set when the requester has signalled it no longer cares — the slot
-    /// stays until the wire response arrives, then is dropped (no consumer
-    /// to deliver to). Until that happens, we still want the response on the
-    /// wire from us, so the requester remains responsible for completing it.
     abandoned: bool = false,
 };
 
-/// Mints monotonic integer ids and tracks outstanding requests by id.
-///
-/// Single-threaded for now — the runtime in Phase 4 wraps this in whatever
-/// concurrency primitive the executor uses.
 pub const CorrelationMap = struct {
     allocator: std.mem.Allocator,
     next_id: u64 = 1,
-    /// Map of integer id → slot. String ids are not currently minted by us;
-    /// when an inbound response carries a string id we look up the integer
-    /// equivalent if it parses, otherwise treat it as unknown.
     slots: std.AutoHashMapUnmanaged(u64, Slot) = .empty,
 
     pub fn init(allocator: std.mem.Allocator) CorrelationMap {
@@ -63,63 +58,80 @@ pub const CorrelationMap = struct {
     }
 
     pub fn deinit(self: *CorrelationMap) void {
+        var it = self.slots.iterator();
+        while (it.next()) |entry| {
+            if (entry.value_ptr.arena) |*a| a.deinit();
+        }
         self.slots.deinit(self.allocator);
     }
 
-    /// Allocate a fresh integer id and register a pending slot. The returned
-    /// id is what the caller writes into the outbound JSON-RPC envelope.
     pub fn register(self: *CorrelationMap) McpError!RequestId {
-        if (self.next_id > max_int_id) return error.OutOfMemory; // id space exhausted
+        if (self.next_id > max_int_id) return error.OutOfMemory;
         const id = self.next_id;
         self.next_id += 1;
         try self.slots.put(self.allocator, id, .{});
         return .{ .integer = @intCast(id) };
     }
 
-    /// Mark a pending slot as abandoned. The slot survives until the
-    /// matching response arrives (or the connection closes); the response is
-    /// then discarded silently rather than buffered indefinitely. This lets
-    /// us still emit the response on the wire if we are the one *answering*
-    /// — see audit §102.
     pub fn abandon(self: *CorrelationMap, id: RequestId) void {
         const key = idToKey(id) orelse return;
         const slot = self.slots.getPtr(key) orelse return;
         slot.abandoned = true;
     }
 
-    /// Deliver an inbound response payload to the registered slot. Returns
-    /// `true` if the slot was abandoned (caller should drop the outcome
-    /// silently and free its resources), `false` if a consumer is still
-    /// waiting and `take` will retrieve it. Errors only when the id is
-    /// unknown — that's a peer protocol violation worth logging.
-    pub fn complete(self: *CorrelationMap, id: RequestId, outcome: Outcome) McpError!bool {
-        const key = idToKey(id) orelse return error.UnknownResponseId;
-        const slot = self.slots.getPtr(key) orelse return error.UnknownResponseId;
-        if (slot.outcome != null) return error.UnknownResponseId; // double-complete
+    /// Hand a parsed response (and the arena that owns it) to the slot for
+    /// `id`. Returns `true` if the slot was abandoned — caller's arena is
+    /// freed immediately and the slot is removed. Returns `false` when a
+    /// consumer is still waiting; ownership of `arena` transfers into the
+    /// slot.
+    pub fn complete(
+        self: *CorrelationMap,
+        id: RequestId,
+        arena: std.heap.ArenaAllocator,
+        outcome: Outcome,
+    ) McpError!bool {
+        const key = idToKey(id) orelse {
+            var owned = arena;
+            owned.deinit();
+            return error.UnknownResponseId;
+        };
+        const slot = self.slots.getPtr(key) orelse {
+            var owned = arena;
+            owned.deinit();
+            return error.UnknownResponseId;
+        };
+        if (slot.outcome != null) {
+            var owned = arena;
+            owned.deinit();
+            return error.UnknownResponseId;
+        }
         if (slot.abandoned) {
+            var owned = arena;
+            owned.deinit();
             _ = self.slots.remove(key);
             return true;
         }
+        slot.arena = arena;
         slot.outcome = outcome;
         return false;
     }
 
-    /// Retrieve the response for an id the caller previously registered.
-    /// Returns `null` if no response has arrived yet. Removes the slot on
-    /// success.
-    pub fn take(self: *CorrelationMap, id: RequestId) ?Outcome {
+    /// Retrieve the response. Caller owns the returned `CompletedOutcome` and
+    /// must call `deinit` on it.
+    pub fn take(self: *CorrelationMap, id: RequestId) ?CompletedOutcome {
         const key = idToKey(id) orelse return null;
         const slot = self.slots.getPtr(key) orelse return null;
         const outcome = slot.outcome orelse return null;
+        const arena = slot.arena.?;
         _ = self.slots.remove(key);
-        return outcome;
+        return .{ .arena = arena, .outcome = outcome };
     }
 
-    /// Drop every outstanding slot. Used during shutdown — callers that were
-    /// waiting on responses now see `take` return `null` indefinitely; the
-    /// runtime is responsible for surfacing `error.ShuttingDown` to them via
-    /// some other channel.
     pub fn cancelAll(self: *CorrelationMap) void {
+        var it = self.slots.iterator();
+        while (it.next()) |entry| {
+            if (entry.value_ptr.arena) |*a| a.deinit();
+        }
         self.slots.clearRetainingCapacity();
     }
 
@@ -141,6 +153,10 @@ fn idToKey(id: RequestId) ?u64 {
 
 const testing = std.testing;
 
+fn freshArena() std.heap.ArenaAllocator {
+    return std.heap.ArenaAllocator.init(testing.allocator);
+}
+
 test "register hands out monotonically increasing ids" {
     var map = CorrelationMap.init(testing.allocator);
     defer map.deinit();
@@ -155,12 +171,13 @@ test "complete then take returns the outcome and drops the slot" {
     defer map.deinit();
     const id = try map.register();
 
-    const dropped = try map.complete(id, .{ .result = .{ .value = .{ .integer = 42 } } });
+    const dropped = try map.complete(id, freshArena(), .{ .result = .{ .value = .{ .integer = 42 } } });
     try testing.expect(!dropped);
 
-    const got = map.take(id).?;
-    try testing.expect(got == .result);
-    try testing.expectEqual(@as(i64, 42), got.result.value.integer);
+    var got = map.take(id).?;
+    defer got.deinit();
+    try testing.expect(got.outcome == .result);
+    try testing.expectEqual(@as(i64, 42), got.outcome.result.value.integer);
     try testing.expectEqual(@as(usize, 0), map.pendingCount());
 }
 
@@ -178,7 +195,7 @@ test "abandoned slot drops the outcome on complete" {
     const id = try map.register();
     map.abandon(id);
 
-    const dropped = try map.complete(id, .{ .result = .{ .value = .null } });
+    const dropped = try map.complete(id, freshArena(), .{ .result = .{ .value = .null } });
     try testing.expect(dropped);
     try testing.expectEqual(@as(usize, 0), map.pendingCount());
 }
@@ -188,7 +205,7 @@ test "complete on unknown id is reported, not silently swallowed" {
     defer map.deinit();
     try testing.expectError(
         error.UnknownResponseId,
-        map.complete(.{ .integer = 9999 }, .{ .result = .{ .value = .null } }),
+        map.complete(.{ .integer = 9999 }, freshArena(), .{ .result = .{ .value = .null } }),
     );
 }
 
@@ -196,22 +213,24 @@ test "double-complete on the same id is reported" {
     var map = CorrelationMap.init(testing.allocator);
     defer map.deinit();
     const id = try map.register();
-    _ = try map.complete(id, .{ .result = .{ .value = .null } });
+    _ = try map.complete(id, freshArena(), .{ .result = .{ .value = .null } });
     try testing.expectError(
         error.UnknownResponseId,
-        map.complete(id, .{ .result = .{ .value = .null } }),
+        map.complete(id, freshArena(), .{ .result = .{ .value = .null } }),
     );
+    var taken = map.take(id).?;
+    taken.deinit();
 }
 
 test "string-shaped numeric id resolves through idToKey" {
     var map = CorrelationMap.init(testing.allocator);
     defer map.deinit();
     const id = try map.register();
-    // Some peers echo integer ids back as strings. Either form should match.
     var buf: [32]u8 = undefined;
     const s = try std.fmt.bufPrint(&buf, "{d}", .{id.integer});
-    _ = try map.complete(.{ .string = s }, .{ .result = .{ .value = .null } });
-    try testing.expect(map.take(id) != null);
+    _ = try map.complete(.{ .string = s }, freshArena(), .{ .result = .{ .value = .null } });
+    var got = map.take(id).?;
+    defer got.deinit();
 }
 
 test "negative integer ids do not collide with our key space" {
@@ -219,7 +238,7 @@ test "negative integer ids do not collide with our key space" {
     defer map.deinit();
     try testing.expectError(
         error.UnknownResponseId,
-        map.complete(.{ .integer = -1 }, .{ .result = .{ .value = .null } }),
+        map.complete(.{ .integer = -1 }, freshArena(), .{ .result = .{ .value = .null } }),
     );
 }
 

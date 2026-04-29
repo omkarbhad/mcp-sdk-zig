@@ -15,11 +15,18 @@ pub const parseFrameJson = framer.parseFrameJson;
 pub const correlation = @import("correlation.zig");
 pub const CorrelationMap = correlation.CorrelationMap;
 pub const Outcome = correlation.Outcome;
+pub const CompletedOutcome = correlation.CompletedOutcome;
 
 pub const transport = @import("transport.zig");
 pub const Transport = transport.Transport;
 pub const TransportFrame = transport.Frame;
 pub const encodeFrame = transport.encodeFrame;
+
+pub const connection = @import("connection.zig");
+pub const Connection = connection.Connection;
+pub const Handler = connection.Handler;
+pub const InboundRequest = connection.InboundRequest;
+pub const InboundNotification = connection.InboundNotification;
 
 test {
     std.testing.refAllDecls(@This());
