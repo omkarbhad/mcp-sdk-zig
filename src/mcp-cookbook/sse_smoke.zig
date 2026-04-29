@@ -106,9 +106,11 @@ pub fn main(init: std.process.Init) !void {
     try server.registerTool(desc, &tool, NoisyTool.invoke);
 
     var shared = SharedState{ .server = &server };
-    const port: u16 = 49220;
-    var http_server = try mcp_async.StreamableHttpServer.init(gpa, io, .{ .port = port }, &shared, factory);
+    const start_port: u16 = 49220;
+    const initd = try mcp_async.StreamableHttpServer.initRetryPort(gpa, io, start_port, 32, &shared, factory);
+    var http_server = initd.server;
     defer http_server.deinit();
+    const port = initd.port;
     log.info("listening on 127.0.0.1:{d}", .{port});
 
     const t = try std.Thread.spawn(.{}, runServer, .{&http_server});

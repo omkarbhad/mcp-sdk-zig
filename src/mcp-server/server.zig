@@ -304,6 +304,22 @@ pub const Server = struct {
         try out.notify(schema.notifications.method_logging_message, .{ .value = v });
     }
 
+    /// Notify the peer that the tool catalog has changed. Spec-defined
+    /// trigger for clients to re-issue `tools/list`.
+    pub fn notifyToolsListChanged(self: *Server) mcp.McpError!void {
+        if (self.outbound) |out| try out.notify(schema.notifications.method_tools_list_changed, null);
+    }
+
+    /// Notify the peer that the resource catalog has changed.
+    pub fn notifyResourcesListChanged(self: *Server) mcp.McpError!void {
+        if (self.outbound) |out| try out.notify(schema.notifications.method_resources_list_changed, null);
+    }
+
+    /// Notify the peer that the prompt catalog has changed.
+    pub fn notifyPromptsListChanged(self: *Server) mcp.McpError!void {
+        if (self.outbound) |out| try out.notify(schema.notifications.method_prompts_list_changed, null);
+    }
+
     pub fn registerTool(
         self: *Server,
         descriptor: schema.Tool,
@@ -653,4 +669,57 @@ test "registerBuiltins wires the core request and notification methods" {
     try testing.expectEqual(@as(usize, 13), s.dispatcher.request_entries.items.len);
     // notifications/initialized + notifications/cancelled
     try testing.expectEqual(@as(usize, 2), s.dispatcher.notification_entries.items.len);
+}
+
+const RecordingOutbound = struct {
+    methods: std.ArrayListUnmanaged([]const u8) = .empty,
+
+    fn deinit(self: *RecordingOutbound, allocator: std.mem.Allocator) void {
+        self.methods.deinit(allocator);
+    }
+
+    fn outbound(self: *RecordingOutbound) Outbound {
+        return .{ .ctx = self, .notify_fn = onNotify };
+    }
+
+    fn onNotify(
+        ctx: *anyopaque,
+        method: []const u8,
+        params: ?schema.RawValue,
+    ) mcp.McpError!void {
+        _ = params;
+        const self: *RecordingOutbound = @ptrCast(@alignCast(ctx));
+        try self.methods.append(testing.allocator, method);
+    }
+};
+
+test "list-changed notify helpers emit the spec'd methods" {
+    var s = Server.init(testing.allocator, .{
+        .implementation = .{ .name = "x", .version = "0.0.1" },
+    });
+    defer s.deinit();
+
+    var rec = RecordingOutbound{};
+    defer rec.deinit(testing.allocator);
+    s.bindOutbound(rec.outbound());
+
+    try s.notifyToolsListChanged();
+    try s.notifyResourcesListChanged();
+    try s.notifyPromptsListChanged();
+
+    try testing.expectEqual(@as(usize, 3), rec.methods.items.len);
+    try testing.expectEqualStrings(schema.notifications.method_tools_list_changed, rec.methods.items[0]);
+    try testing.expectEqualStrings(schema.notifications.method_resources_list_changed, rec.methods.items[1]);
+    try testing.expectEqualStrings(schema.notifications.method_prompts_list_changed, rec.methods.items[2]);
+}
+
+test "list-changed notify helpers no-op when no outbound is bound" {
+    var s = Server.init(testing.allocator, .{
+        .implementation = .{ .name = "x", .version = "0.0.1" },
+    });
+    defer s.deinit();
+    // No bindOutbound — calls should silently succeed.
+    try s.notifyToolsListChanged();
+    try s.notifyResourcesListChanged();
+    try s.notifyPromptsListChanged();
 }

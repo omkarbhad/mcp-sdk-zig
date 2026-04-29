@@ -117,6 +117,41 @@ pub const StreamableHttpServer = struct {
         };
     }
 
+    /// Try `start_port`, `start_port+1`, …, `start_port+max_attempts-1`
+    /// until one binds. Returns the bound `StreamableHttpServer` plus
+    /// the port it landed on. Useful for cookbook / test binaries that
+    /// would otherwise collide with TIME_WAIT sockets from prior runs.
+    pub const InitResult = struct {
+        server: StreamableHttpServer,
+        port: u16,
+    };
+
+    pub fn initRetryPort(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        start_port: u16,
+        max_attempts: u16,
+        factory_ctx: *anyopaque,
+        factory_fn: HandlerFactoryFn,
+    ) !InitResult {
+        var attempt: u16 = 0;
+        while (attempt < max_attempts) : (attempt += 1) {
+            const port = start_port + attempt;
+            const result = StreamableHttpServer.init(
+                allocator,
+                io,
+                .{ .port = port },
+                factory_ctx,
+                factory_fn,
+            ) catch |err| switch (err) {
+                error.AddressInUse => continue,
+                else => return err,
+            };
+            return .{ .server = result, .port = port };
+        }
+        return error.AddressInUse;
+    }
+
     pub fn deinit(self: *StreamableHttpServer) void {
         var it = self.sessions.iterator();
         while (it.next()) |entry| entry.value_ptr.*.destroy();

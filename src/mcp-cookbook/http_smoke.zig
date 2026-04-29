@@ -82,11 +82,12 @@ pub fn main(init: std.process.Init) !void {
         .arena = &arena,
     };
 
-    const port: u16 = 47720;
-    var http_server = try mcp_async.StreamableHttpServer.init(gpa, io, .{ .port = port }, &shared, factory);
+    const start_port: u16 = 47720;
+    const initd = try mcp_async.StreamableHttpServer.initRetryPort(gpa, io, start_port, 32, &shared, factory);
+    var http_server = initd.server;
     defer http_server.deinit();
 
-    const bound_port = port;
+    const bound_port = initd.port;
     log.info("listening on 127.0.0.1:{d}", .{bound_port});
 
     const t = try std.Thread.spawn(.{}, runServer, .{&http_server});

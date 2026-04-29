@@ -5,7 +5,7 @@ correctness items landed. Update this file when surface changes.
 
 ## Tests
 
-- `zig build test` — 176 tests across 7 modules, deterministic.
+- `zig build test` — 178 tests across 7 modules, deterministic.
 - `zig build cookbook-test` — runs the four cookbook binaries:
   - `http-smoke` (HTTP request/response over a real loopback socket)
   - `sse-smoke` (multi-frame SSE response with notifications)
@@ -84,17 +84,19 @@ The cancellation/concurrency story is proven by `mcp-test/cancel_in_flight.zig`:
   futex. The bounded spin (50M iterations, ~tens of ms) is correct but
   CPU-busy on idle long-polls; once `std.Thread.Mutex` lands or we
   thread `Io` through, switch to a futex.
-- **Cookbook ports are hard-coded.** They occasionally collide with
-  prior crashed processes; `zig build cookbook-test` avoids this by
-  bumping numbers, but a long-running CI box might still hit
-  `AddressInUse`. A real fix needs reading the bound port from the
-  socket — `std.Io.net` doesn't expose it publicly in 0.16.
+- **Reading the bound port back.** When `port = 0` is passed,
+  `std.Io.net` doesn't expose the OS-assigned port publicly in 0.16, so
+  callers can't ask "what did I bind to?". The cookbook binaries work
+  around this with `StreamableHttpServer.initRetryPort(start, max)`
+  which retries adjacent ports on `AddressInUse` — robust against TIME_WAIT
+  collisions and prior-run leftovers. A direct readback would still be
+  cleaner once stdlib exposes it.
 - **`std.time.timestamp` placeholder in `auth.zig`.** Production
   binaries must overwrite `now_fn` with a clock backed by their `Io`.
-- **Tools/list/changed notifications, server-side.** Server has the
-  capability flag and the `notifications/tools/list_changed` method
-  constant; emitting it on dynamic tool registration is one helper
-  away.
+- *(closed)* **Tools/resources/prompts list-changed helpers.**
+  `Server.notifyToolsListChanged` / `notifyResourcesListChanged` /
+  `notifyPromptsListChanged` emit the spec'd no-param notifications;
+  callers wire them in after dynamic registry mutations.
 
 ## Repo layout
 
