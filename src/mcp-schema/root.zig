@@ -34,6 +34,37 @@ pub const Implementation = initialize.Implementation;
 pub const InitializeRequestParams = initialize.InitializeRequestParams;
 pub const InitializeResult = initialize.InitializeResult;
 
+pub const content = @import("content.zig");
+pub const ContentBlock = content.ContentBlock;
+pub const TextContent = content.TextContent;
+pub const ImageContent = content.ImageContent;
+pub const AudioContent = content.AudioContent;
+pub const EmbeddedResource = content.EmbeddedResource;
+
+pub const tool = @import("tool.zig");
+pub const Tool = tool.Tool;
+pub const CallToolRequestParams = tool.CallToolRequestParams;
+pub const CallToolResult = tool.CallToolResult;
+pub const ListToolsResult = tool.ListToolsResult;
+pub const PaginatedRequestParams = tool.PaginatedRequestParams;
+
+pub const resource = @import("resource.zig");
+pub const Resource = resource.Resource;
+pub const ResourceTemplate = resource.ResourceTemplate;
+pub const ResourceContents = resource.ResourceContents;
+pub const ListResourcesResult = resource.ListResourcesResult;
+pub const ReadResourceRequestParams = resource.ReadResourceRequestParams;
+pub const ReadResourceResult = resource.ReadResourceResult;
+
+pub const prompt = @import("prompt.zig");
+pub const Prompt = prompt.Prompt;
+pub const PromptArgument = prompt.PromptArgument;
+pub const PromptMessage = prompt.PromptMessage;
+pub const Role = prompt.Role;
+pub const ListPromptsResult = prompt.ListPromptsResult;
+pub const GetPromptRequestParams = prompt.GetPromptRequestParams;
+pub const GetPromptResult = prompt.GetPromptResult;
+
 test {
     std.testing.refAllDecls(@This());
 }
