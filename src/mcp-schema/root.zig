@@ -22,6 +22,18 @@ pub const @"error" = @import("error.zig");
 pub const Error = @"error".Error;
 pub const ErrorCode = @"error".Code;
 
+pub const version = @import("version.zig");
+pub const ProtocolVersion = version.ProtocolVersion;
+
+pub const capabilities = @import("capabilities.zig");
+pub const ClientCapabilities = capabilities.ClientCapabilities;
+pub const ServerCapabilities = capabilities.ServerCapabilities;
+
+pub const initialize = @import("initialize.zig");
+pub const Implementation = initialize.Implementation;
+pub const InitializeRequestParams = initialize.InitializeRequestParams;
+pub const InitializeResult = initialize.InitializeResult;
+
 test {
     std.testing.refAllDecls(@This());
 }
