@@ -43,6 +43,13 @@ pub fn build(b: *std.Build) void {
     mcp_client.addImport("mcp-schema", schema);
     mcp_client.addImport("mcp-async", mcp_async);
 
+    const mcp_macros = b.addModule("mcp-macros", .{
+        .root_source_file = b.path("src/mcp-macros/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    mcp_macros.addImport("mcp-schema", schema);
+
     const mcp_test = b.addModule("mcp-test", .{
         .root_source_file = b.path("src/mcp-test/root.zig"),
         .target = target,
@@ -62,6 +69,7 @@ pub fn build(b: *std.Build) void {
         .{ "mcp-async", mcp_async },
         .{ "mcp-server", mcp_server },
         .{ "mcp-client", mcp_client },
+        .{ "mcp-macros", mcp_macros },
         .{ "mcp-test", mcp_test },
     };
 
@@ -94,4 +102,21 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(echo_server_exe);
     cookbook_step.dependOn(&echo_server_exe.step);
+
+    const calc_server_module = b.createModule(.{
+        .root_source_file = b.path("src/mcp-cookbook/calc_server.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    calc_server_module.addImport("mcp", mcp);
+    calc_server_module.addImport("mcp-schema", schema);
+    calc_server_module.addImport("mcp-async", mcp_async);
+    calc_server_module.addImport("mcp-server", mcp_server);
+    calc_server_module.addImport("mcp-macros", mcp_macros);
+    const calc_server_exe = b.addExecutable(.{
+        .name = "calc-server",
+        .root_module = calc_server_module,
+    });
+    b.installArtifact(calc_server_exe);
+    cookbook_step.dependOn(&calc_server_exe.step);
 }
