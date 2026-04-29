@@ -16,6 +16,12 @@ pub const SpawnOptions = child.SpawnOptions;
 pub const streamable_http_client = @import("streamable_http_client.zig");
 pub const StreamableHttpClient = streamable_http_client.StreamableHttpClient;
 
+pub const buffer_transport = @import("buffer_transport.zig");
+pub const BufferTransport = buffer_transport.BufferTransport;
+
+pub const streamable_http_server = @import("streamable_http_server.zig");
+pub const StreamableHttpServer = streamable_http_server.StreamableHttpServer;
+
 pub const serve_loop = @import("serve_loop.zig");
 pub const ServeLoop = serve_loop.ServeLoop;
 pub const SharedConnection = serve_loop.SharedConnection;
