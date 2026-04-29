@@ -1,0 +1,238 @@
+//! High-level server: composes a `Dispatcher` with an initialize state
+//! machine and a tool registry.
+//!
+//! State machine:
+//!   uninitialised
+//!     -- initialize request --> initialising  (response is still owed)
+//!     -- once response written --> initialising (waits for notifications/initialized)
+//!     -- notifications/initialized --> ready
+//!
+//! While `uninitialised`, only `initialize` and `ping` are accepted; every
+//! other method returns `-32002` to mirror rmcp's "server not initialized"
+//! convention. Audit §117 — pings during handshake are answered.
+//!
+//! Tool dispatch: tools register with a `Tool` schema descriptor and a
+//! callback. `tools/list` and `tools/call` are wired automatically.
+
+const std = @import("std");
+const mcp = @import("mcp");
+const schema = @import("mcp-schema");
+const Dispatcher = @import("dispatcher.zig").Dispatcher;
+
+const Outcome = mcp.Outcome;
+const RawValue = schema.RawValue;
+const McpError = mcp.McpError;
+
+pub const State = enum { uninitialised, initialising, ready };
+
+/// Callback signature for a tool implementation. The arena lives for the
+/// duration of one dispatch; everything in the returned `CallToolResult`
+/// must be allocated on it.
+pub const ToolFn = *const fn (
+    ctx: *anyopaque,
+    arena: std.mem.Allocator,
+    arguments: ?RawValue,
+) anyerror!schema.CallToolResult;
+
+pub const ToolEntry = struct {
+    descriptor: schema.Tool,
+    ctx: *anyopaque,
+    invoke: ToolFn,
+};
+
+pub const ServerInfo = struct {
+    implementation: schema.Implementation,
+    capabilities: schema.ServerCapabilities = .{},
+    instructions: ?[]const u8 = null,
+};
+
+pub const Server = struct {
+    allocator: std.mem.Allocator,
+    info: ServerInfo,
+    dispatcher: Dispatcher,
+    state: State = .uninitialised,
+    negotiated_version: ?schema.ProtocolVersion = null,
+    tools: std.ArrayListUnmanaged(ToolEntry) = .empty,
+
+    /// Inline handler structs. Their addresses must be stable, so they live
+    /// as fields on `Server`.
+    builtins: Builtins = .{},
+
+    pub const Builtins = struct {
+        initialize: InitializeHandler = .{},
+        initialized_note: InitializedNoteHandler = .{},
+        ping: PingHandler = .{},
+        list_tools: ListToolsHandler = .{},
+        call_tool: CallToolHandler = .{},
+    };
+
+    pub fn init(allocator: std.mem.Allocator, info: ServerInfo) Server {
+        return .{
+            .allocator = allocator,
+            .info = info,
+            .dispatcher = Dispatcher.init(allocator),
+        };
+    }
+
+    pub fn deinit(self: *Server) void {
+        self.tools.deinit(self.allocator);
+        self.dispatcher.deinit();
+    }
+
+    /// Wire the built-in methods. Call once after `init`. Tool registration
+    /// can happen before or after — the registry is read on each
+    /// `tools/list` / `tools/call`.
+    pub fn registerBuiltins(self: *Server) McpError!void {
+        self.builtins.initialize.server = self;
+        self.builtins.initialized_note.server = self;
+        self.builtins.list_tools.server = self;
+        self.builtins.call_tool.server = self;
+
+        try self.dispatcher.registerRequest("initialize", InitializeHandler, &self.builtins.initialize);
+        try self.dispatcher.registerNotification("notifications/initialized", InitializedNoteHandler, &self.builtins.initialized_note);
+        try self.dispatcher.registerRequest("ping", PingHandler, &self.builtins.ping);
+        try self.dispatcher.registerRequest("tools/list", ListToolsHandler, &self.builtins.list_tools);
+        try self.dispatcher.registerRequest("tools/call", CallToolHandler, &self.builtins.call_tool);
+    }
+
+    pub fn registerTool(
+        self: *Server,
+        descriptor: schema.Tool,
+        ctx: *anyopaque,
+        invoke: ToolFn,
+    ) McpError!void {
+        try self.tools.append(self.allocator, .{
+            .descriptor = descriptor,
+            .ctx = ctx,
+            .invoke = invoke,
+        });
+    }
+
+    pub fn handler(self: *Server) mcp.Handler {
+        return self.dispatcher.handler();
+    }
+
+    fn requireReady(self: *const Server) ?Outcome {
+        return switch (self.state) {
+            .ready => null,
+            else => .{ .err = .{
+                .code = schema.@"error".resource_not_found,
+                .message = "Server not initialised",
+            } },
+        };
+    }
+
+    fn pickVersion(_: *const Server, requested: schema.ProtocolVersion) schema.ProtocolVersion {
+        // Negotiation policy: accept the requested version if we know it,
+        // otherwise advertise our latest. The peer can decide whether to
+        // continue.
+        if (requested.isKnown()) return requested;
+        return schema.ProtocolVersion.latest;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Built-in handlers
+// ---------------------------------------------------------------------------
+
+const InitializeHandler = struct {
+    server: ?*Server = null,
+
+    pub const Params = schema.InitializeRequestParams;
+    pub const Result = schema.InitializeResult;
+
+    pub fn handle(self: *InitializeHandler, _: std.mem.Allocator, params: Params) !Result {
+        const srv = self.server.?;
+        if (srv.state == .ready) {
+            return error.AlreadyInitialised;
+        }
+        const negotiated = srv.pickVersion(params.protocolVersion);
+        srv.state = .initialising;
+        srv.negotiated_version = negotiated;
+        return .{
+            .protocolVersion = negotiated,
+            .capabilities = srv.info.capabilities,
+            .serverInfo = srv.info.implementation,
+            .instructions = srv.info.instructions,
+        };
+    }
+};
+
+const InitializedNoteHandler = struct {
+    server: ?*Server = null,
+
+    pub const Params = void;
+
+    pub fn handle(self: *InitializedNoteHandler, _: std.mem.Allocator, _: void) !void {
+        const srv = self.server.?;
+        if (srv.state == .initialising) srv.state = .ready;
+    }
+};
+
+const PingHandler = struct {
+    pub const Params = void;
+    pub const Result = void;
+
+    /// Pings are answered in any state — see audit §117.
+    pub fn handle(_: *PingHandler, _: std.mem.Allocator, _: void) !void {}
+};
+
+const ListToolsHandler = struct {
+    server: ?*Server = null,
+
+    pub const Params = struct { cursor: ?[]const u8 = null };
+    pub const Result = schema.ListToolsResult;
+
+    pub fn handle(self: *ListToolsHandler, arena: std.mem.Allocator, _: Params) !Result {
+        const srv = self.server.?;
+        if (srv.requireReady()) |_| return error.NotInitialised;
+
+        const items = try arena.alloc(schema.Tool, srv.tools.items.len);
+        for (srv.tools.items, 0..) |entry, i| items[i] = entry.descriptor;
+        return .{ .tools = items };
+    }
+};
+
+const CallToolHandler = struct {
+    server: ?*Server = null,
+
+    pub const Params = schema.CallToolRequestParams;
+    pub const Result = schema.CallToolResult;
+
+    pub fn handle(self: *CallToolHandler, arena: std.mem.Allocator, params: Params) !Result {
+        const srv = self.server.?;
+        if (srv.requireReady()) |_| return error.NotInitialised;
+
+        for (srv.tools.items) |entry| {
+            if (std.mem.eql(u8, entry.descriptor.name, params.name)) {
+                return entry.invoke(entry.ctx, arena, params.arguments) catch |e|
+                    return e;
+            }
+        }
+        return error.ToolNotFound;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+const testing = std.testing;
+
+test "fresh server is uninitialised" {
+    var s = Server.init(testing.allocator, .{
+        .implementation = .{ .name = "x", .version = "0.0.1" },
+    });
+    defer s.deinit();
+    try testing.expectEqual(State.uninitialised, s.state);
+}
+
+test "registerBuiltins wires the five core methods" {
+    var s = Server.init(testing.allocator, .{
+        .implementation = .{ .name = "x", .version = "0.0.1" },
+    });
+    defer s.deinit();
+    try s.registerBuiltins();
+    try testing.expectEqual(@as(usize, 4), s.dispatcher.request_entries.items.len); // initialize, ping, tools/list, tools/call
+    try testing.expectEqual(@as(usize, 1), s.dispatcher.notification_entries.items.len);
+}
