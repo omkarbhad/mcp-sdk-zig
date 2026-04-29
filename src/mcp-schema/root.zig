@@ -53,8 +53,21 @@ pub const Resource = resource.Resource;
 pub const ResourceTemplate = resource.ResourceTemplate;
 pub const ResourceContents = resource.ResourceContents;
 pub const ListResourcesResult = resource.ListResourcesResult;
+pub const ListResourceTemplatesResult = resource.ListResourceTemplatesResult;
 pub const ReadResourceRequestParams = resource.ReadResourceRequestParams;
 pub const ReadResourceResult = resource.ReadResourceResult;
+pub const SubscribeRequestParams = resource.SubscribeRequestParams;
+pub const UnsubscribeRequestParams = resource.UnsubscribeRequestParams;
+pub const ResourceUpdatedNotificationParams = resource.ResourceUpdatedNotificationParams;
+
+pub const completion = @import("completion.zig");
+pub const Reference = completion.Reference;
+pub const PromptReference = completion.PromptReference;
+pub const ResourceReference = completion.ResourceReference;
+pub const ArgumentInfo = completion.ArgumentInfo;
+pub const CompleteRequestParams = completion.CompleteRequestParams;
+pub const CompletionInfo = completion.CompletionInfo;
+pub const CompleteResult = completion.CompleteResult;
 
 pub const sampling = @import("sampling.zig");
 pub const SamplingMessage = sampling.SamplingMessage;

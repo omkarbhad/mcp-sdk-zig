@@ -54,6 +54,20 @@ pub const ResourceEntry = struct {
     read: ResourceReadFn,
 };
 
+/// Callback signature for `completion/complete`. Implementations look at
+/// `params.ref` (prompt or resource) and `params.argument` to suggest
+/// completions.
+pub const CompletionFn = *const fn (
+    ctx: *anyopaque,
+    arena: std.mem.Allocator,
+    params: schema.CompleteRequestParams,
+) anyerror!schema.CompleteResult;
+
+pub const CompletionEntry = struct {
+    ctx: *anyopaque,
+    complete: CompletionFn,
+};
+
 /// Callback signature for `prompts/get`. Returns the prompt body the server
 /// should send back to the client.
 pub const PromptGetFn = *const fn (
@@ -96,6 +110,11 @@ pub const Server = struct {
     tools: std.ArrayListUnmanaged(ToolEntry) = .empty,
     resources: std.ArrayListUnmanaged(ResourceEntry) = .empty,
     prompts: std.ArrayListUnmanaged(PromptEntry) = .empty,
+    resource_templates: std.ArrayListUnmanaged(schema.ResourceTemplate) = .empty,
+    /// URIs the peer is currently subscribed to. Each call to
+    /// `notifyResourceUpdated` checks the set before emitting.
+    subscriptions: std.StringHashMapUnmanaged(void) = .empty,
+    completion_provider: ?CompletionEntry = null,
     /// Per-in-flight-request cancellation tokens, keyed by integer
     /// request id. Populated when a long-running handler calls
     /// `acquireToken`; consulted by the `notifications/cancelled` handler.
@@ -124,6 +143,10 @@ pub const Server = struct {
         get_prompt: GetPromptHandler = .{},
         cancelled: CancelledHandler = .{},
         set_level: SetLevelHandler = .{},
+        list_templates: ListResourceTemplatesHandler = .{},
+        subscribe: SubscribeHandler = .{},
+        unsubscribe: UnsubscribeHandler = .{},
+        complete: CompleteHandler = .{},
     };
 
     pub fn init(allocator: std.mem.Allocator, info: ServerInfo) Server {
@@ -138,7 +161,11 @@ pub const Server = struct {
         self.tools.deinit(self.allocator);
         self.resources.deinit(self.allocator);
         self.prompts.deinit(self.allocator);
+        self.resource_templates.deinit(self.allocator);
         self.request_tokens.deinit(self.allocator);
+        var it = self.subscriptions.keyIterator();
+        while (it.next()) |k| self.allocator.free(k.*);
+        self.subscriptions.deinit(self.allocator);
         self.dispatcher.deinit();
     }
 
@@ -190,6 +217,49 @@ pub const Server = struct {
 
         self.builtins.set_level.server = self;
         try self.dispatcher.registerRequest(schema.notifications.method_set_level, SetLevelHandler, &self.builtins.set_level);
+
+        self.builtins.list_templates.server = self;
+        try self.dispatcher.registerRequest(schema.resource.method_templates_list, ListResourceTemplatesHandler, &self.builtins.list_templates);
+
+        self.builtins.subscribe.server = self;
+        try self.dispatcher.registerRequest(schema.resource.method_subscribe, SubscribeHandler, &self.builtins.subscribe);
+
+        self.builtins.unsubscribe.server = self;
+        try self.dispatcher.registerRequest(schema.resource.method_unsubscribe, UnsubscribeHandler, &self.builtins.unsubscribe);
+
+        self.builtins.complete.server = self;
+        try self.dispatcher.registerRequest(schema.completion.method_complete, CompleteHandler, &self.builtins.complete);
+    }
+
+    pub fn registerResourceTemplate(
+        self: *Server,
+        descriptor: schema.ResourceTemplate,
+    ) McpError!void {
+        try self.resource_templates.append(self.allocator, descriptor);
+    }
+
+    pub fn registerCompletionProvider(
+        self: *Server,
+        ctx: *anyopaque,
+        complete: CompletionFn,
+    ) void {
+        self.completion_provider = .{ .ctx = ctx, .complete = complete };
+    }
+
+    /// Emit a `notifications/resources/updated` if the peer is subscribed
+    /// to `uri`. No-op otherwise.
+    pub fn notifyResourceUpdated(self: *Server, uri: []const u8) mcp.McpError!void {
+        if (!self.subscriptions.contains(uri)) return;
+        const out = self.outbound orelse return;
+
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        const params: schema.ResourceUpdatedNotificationParams = .{ .uri = uri };
+        const bytes = std.json.Stringify.valueAlloc(arena.allocator(), params, .{ .emit_null_optional_fields = false }) catch
+            return error.OutOfMemory;
+        const v = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), bytes, .{}) catch
+            return error.OutOfMemory;
+        try out.notify(schema.notifications.method_resources_updated, .{ .value = v });
     }
 
     /// Bind the server to its outbound connection. After this, handlers
@@ -471,6 +541,70 @@ const SetLevelHandler = struct {
     }
 };
 
+const ListResourceTemplatesHandler = struct {
+    server: ?*Server = null,
+
+    pub const Params = struct { cursor: ?[]const u8 = null };
+    pub const Result = schema.ListResourceTemplatesResult;
+
+    pub fn handle(self: *ListResourceTemplatesHandler, arena: std.mem.Allocator, _: Params) !Result {
+        const srv = self.server.?;
+        if (srv.requireReady()) |_| return error.NotInitialised;
+        const items = try arena.alloc(schema.ResourceTemplate, srv.resource_templates.items.len);
+        for (srv.resource_templates.items, 0..) |t, i| items[i] = t;
+        return .{ .resourceTemplates = items };
+    }
+};
+
+const SubscribeHandler = struct {
+    server: ?*Server = null,
+
+    pub const Params = schema.SubscribeRequestParams;
+    pub const Result = void;
+
+    pub fn handle(self: *SubscribeHandler, _: std.mem.Allocator, params: Params) !void {
+        const srv = self.server.?;
+        if (srv.requireReady()) |_| return error.NotInitialised;
+        if (srv.subscriptions.contains(params.uri)) return;
+        const owned = try srv.allocator.dupe(u8, params.uri);
+        errdefer srv.allocator.free(owned);
+        try srv.subscriptions.put(srv.allocator, owned, {});
+    }
+};
+
+const UnsubscribeHandler = struct {
+    server: ?*Server = null,
+
+    pub const Params = schema.UnsubscribeRequestParams;
+    pub const Result = void;
+
+    pub fn handle(self: *UnsubscribeHandler, _: std.mem.Allocator, params: Params) !void {
+        const srv = self.server.?;
+        if (srv.requireReady()) |_| return error.NotInitialised;
+        if (srv.subscriptions.fetchRemove(params.uri)) |kv| {
+            srv.allocator.free(kv.key);
+        }
+    }
+};
+
+const CompleteHandler = struct {
+    server: ?*Server = null,
+
+    pub const Params = schema.CompleteRequestParams;
+    pub const Result = schema.CompleteResult;
+
+    pub fn handle(self: *CompleteHandler, arena: std.mem.Allocator, params: Params) !Result {
+        const srv = self.server.?;
+        if (srv.requireReady()) |_| return error.NotInitialised;
+        const provider = srv.completion_provider orelse {
+            // No provider — return an empty completion list rather than
+            // an error, mirroring rmcp's behaviour.
+            return .{ .completion = .{ .values = &.{}, .hasMore = false } };
+        };
+        return provider.complete(provider.ctx, arena, params);
+    }
+};
+
 // Map a JSON-RPC `RequestId` (string or integer) to the internal u64 key
 // space used by `request_tokens`. Returns null for negative integers and
 // non-numeric string ids — those simply won't be cancellable.
@@ -513,8 +647,10 @@ test "registerBuiltins wires the core request and notification methods" {
     // initialize, ping, tools/list, tools/call, resources/list,
     // resources/read, prompts/list, prompts/get
     // initialize, ping, tools/list, tools/call, resources/list,
-    // resources/read, prompts/list, prompts/get, logging/setLevel
-    try testing.expectEqual(@as(usize, 9), s.dispatcher.request_entries.items.len);
+    // resources/read, prompts/list, prompts/get, logging/setLevel,
+    // resources/templates/list, resources/subscribe, resources/unsubscribe,
+    // completion/complete
+    try testing.expectEqual(@as(usize, 13), s.dispatcher.request_entries.items.len);
     // notifications/initialized + notifications/cancelled
     try testing.expectEqual(@as(usize, 2), s.dispatcher.notification_entries.items.len);
 }

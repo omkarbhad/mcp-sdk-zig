@@ -88,6 +88,27 @@ pub const ReadResourceResult = struct {
     contents: []const ResourceContents,
 };
 
+pub const ListResourceTemplatesResult = struct {
+    resourceTemplates: []const ResourceTemplate,
+    nextCursor: ?[]const u8 = null,
+};
+
+pub const SubscribeRequestParams = struct {
+    uri: []const u8,
+};
+
+pub const UnsubscribeRequestParams = struct {
+    uri: []const u8,
+};
+
+pub const ResourceUpdatedNotificationParams = struct {
+    uri: []const u8,
+};
+
+pub const method_subscribe: []const u8 = "resources/subscribe";
+pub const method_unsubscribe: []const u8 = "resources/unsubscribe";
+pub const method_templates_list: []const u8 = "resources/templates/list";
+
 test "Resource round-trips" {
     const src =
         \\{"uri":"file:///x","name":"x","mimeType":"text/plain"}

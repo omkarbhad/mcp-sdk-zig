@@ -202,6 +202,45 @@ pub const Client = struct {
         return self.request(schema.GetPromptResult, "prompts/get", params);
     }
 
+    pub fn listResourceTemplates(
+        self: *Client,
+        cursor: ?[]const u8,
+    ) ClientError!Response(schema.ListResourceTemplatesResult) {
+        const Params = struct { cursor: ?[]const u8 = null };
+        return self.request(schema.ListResourceTemplatesResult, schema.resource.method_templates_list, Params{ .cursor = cursor });
+    }
+
+    pub fn subscribeResource(
+        self: *Client,
+        uri: []const u8,
+    ) ClientError!Response(struct {}) {
+        const params: schema.SubscribeRequestParams = .{ .uri = uri };
+        return self.request(struct {}, schema.resource.method_subscribe, params);
+    }
+
+    pub fn unsubscribeResource(
+        self: *Client,
+        uri: []const u8,
+    ) ClientError!Response(struct {}) {
+        const params: schema.UnsubscribeRequestParams = .{ .uri = uri };
+        return self.request(struct {}, schema.resource.method_unsubscribe, params);
+    }
+
+    pub fn complete(
+        self: *Client,
+        params: schema.CompleteRequestParams,
+    ) ClientError!Response(schema.CompleteResult) {
+        return self.request(schema.CompleteResult, schema.completion.method_complete, params);
+    }
+
+    pub fn setLogLevel(
+        self: *Client,
+        level: schema.LoggingLevel,
+    ) ClientError!Response(struct {}) {
+        const params: schema.notifications.SetLevelRequestParams = .{ .level = level };
+        return self.request(struct {}, schema.notifications.method_set_level, params);
+    }
+
     /// Server-initiated request: ask the connected client to run an LLM
     /// completion. The client must declare `sampling` in its capabilities.
     pub fn createMessage(
