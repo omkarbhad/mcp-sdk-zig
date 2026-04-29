@@ -15,6 +15,11 @@ pub const parseFrameJson = framer.parseFrameJson;
 pub const cancellation = @import("cancellation.zig");
 pub const Token = cancellation.Token;
 
+pub const task_manager = @import("task_manager.zig");
+pub const TaskManager = task_manager.TaskManager;
+pub const TaskManagerOptions = task_manager.Options;
+pub const Job = task_manager.Job;
+
 pub const correlation = @import("correlation.zig");
 pub const CorrelationMap = correlation.CorrelationMap;
 pub const Outcome = correlation.Outcome;

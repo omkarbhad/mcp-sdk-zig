@@ -99,6 +99,10 @@ pub const Connection = struct {
     /// When set, brackets correlation-map mutations and `writeFrame`
     /// calls. Single-threaded callers leave it null.
     sync: ?Sync = null,
+    /// When set, inbound requests are dispatched onto this pool instead
+    /// of running on the I/O thread. Required for end-to-end cancellation
+    /// of in-flight handlers (audit §43).
+    tasks: ?*@import("task_manager.zig").TaskManager = null,
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -116,6 +120,10 @@ pub const Connection = struct {
 
     pub fn setSync(self: *Connection, sync: Sync) void {
         self.sync = sync;
+    }
+
+    pub fn setTaskManager(self: *Connection, tm: *@import("task_manager.zig").TaskManager) void {
+        self.tasks = tm;
     }
 
     fn lock(self: *Connection) void {
@@ -188,13 +196,75 @@ pub const Connection = struct {
         };
 
         switch (kind) {
-            .request => try self.handleRequest(value, &arena),
+            .request => {
+                if (self.tasks) |_| {
+                    // Hand the work to the task pool. The job takes
+                    // ownership of the arena.
+                    consumed = true;
+                    try self.dispatchRequest(value, arena);
+                } else {
+                    try self.handleRequest(value, &arena);
+                }
+            },
             .response => {
                 consumed = true;
                 try self.handleResponse(value, arena);
             },
             .notification => self.handleNotification(value, &arena),
         }
+    }
+
+    fn dispatchRequest(
+        self: *Connection,
+        value: std.json.Value,
+        arena: std.heap.ArenaAllocator,
+    ) McpError!void {
+        var owned = arena;
+        const obj = value.object;
+        const id_v = obj.get("id") orelse {
+            owned.deinit();
+            return error.InvalidEnvelope;
+        };
+        const method_v = obj.get("method") orelse {
+            owned.deinit();
+            return error.InvalidEnvelope;
+        };
+        if (method_v != .string) {
+            owned.deinit();
+            return error.InvalidEnvelope;
+        }
+        const id = schema.RequestId.jsonParseFromValue(owned.allocator(), id_v, .{}) catch {
+            owned.deinit();
+            return error.InvalidEnvelope;
+        };
+        // Method/params strings live in the arena; they survive into the
+        // worker as long as we hand the arena over.
+        const method = owned.allocator().dupe(u8, method_v.string) catch {
+            owned.deinit();
+            return error.OutOfMemory;
+        };
+        const params: ?schema.RawValue = if (obj.get("params")) |p| .{ .value = p } else null;
+
+        const job_ctx = self.allocator.create(RequestJob) catch {
+            owned.deinit();
+            return error.OutOfMemory;
+        };
+        errdefer self.allocator.destroy(job_ctx);
+
+        job_ctx.* = .{
+            .connection = self,
+            .arena = owned,
+            .id = id,
+            .method = method,
+            .params = params,
+        };
+
+        self.tasks.?.submit(.{ .run = RequestJob.run, .ctx = job_ctx }) catch {
+            // Pool full — fall back to inline execution under the
+            // writer lock so we still respond to the peer.
+            job_ctx.runInline();
+            return;
+        };
     }
 
     fn handleRequest(
@@ -328,3 +398,52 @@ fn takeIdFromValue(value: std.json.Value) ?schema.RequestId {
         else => null,
     };
 }
+
+/// One unit of work the task manager runs. Owns the arena so the
+/// request data outlives the I/O thread's pump call.
+const RequestJob = struct {
+    connection: *Connection,
+    arena: std.heap.ArenaAllocator,
+    id: schema.RequestId,
+    method: []const u8,
+    params: ?schema.RawValue,
+
+    fn run(ctx: *anyopaque) void {
+        const self: *RequestJob = @ptrCast(@alignCast(ctx));
+        self.execute();
+    }
+
+    fn runInline(self: *RequestJob) void {
+        // Pool was saturated. Run synchronously on the caller's thread.
+        self.execute();
+    }
+
+    fn execute(self: *RequestJob) void {
+        const conn = self.connection;
+        const allocator = conn.allocator;
+
+        const outcome = conn.handler.onRequest(.{
+            .id = self.id,
+            .method = self.method,
+            .params = self.params,
+        }, self.arena.allocator());
+
+        const response: schema.Response = .{
+            .id = self.id,
+            .payload = switch (outcome) {
+                .result => |r| .{ .result = r },
+                .err => |e| .{ .@"error" = e },
+            },
+        };
+
+        conn.lock();
+        conn.writeFrame(response) catch {
+            // The peer is gone or the writer failed — nothing we can do
+            // from a worker thread except free our own resources.
+        };
+        conn.unlock();
+
+        self.arena.deinit();
+        allocator.destroy(self);
+    }
+};

@@ -20,6 +20,7 @@ pub const client_server = @import("client_server.zig");
 pub const resources_prompts = @import("resources_prompts.zig");
 pub const concurrent_serve = @import("concurrent_serve.zig");
 pub const cancellation = @import("cancellation.zig");
+pub const cancel_in_flight = @import("cancel_in_flight.zig");
 pub const progress_logging = @import("progress_logging.zig");
 pub const conformance = @import("conformance.zig");
 
