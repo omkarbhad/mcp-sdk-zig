@@ -72,11 +72,33 @@ pub const Handler = struct {
 };
 
 /// One peer-end of a JSON-RPC session.
+/// Optional synchronisation hooks. When the connection is shared across
+/// threads (one reader thread + N producer threads), supply lock/unlock
+/// callbacks so the connection can serialise correlation-map mutations
+/// and outbound `writeFrame` calls. The transport's read side is *not*
+/// locked — `readFrame` may block, and locking it would deadlock against
+/// any writer that needs to make progress before bytes arrive.
+pub const Sync = struct {
+    ctx: *anyopaque,
+    lock_fn: *const fn (*anyopaque) void,
+    unlock_fn: *const fn (*anyopaque) void,
+
+    fn lock(self: Sync) void {
+        self.lock_fn(self.ctx);
+    }
+    fn unlock(self: Sync) void {
+        self.unlock_fn(self.ctx);
+    }
+};
+
 pub const Connection = struct {
     allocator: std.mem.Allocator,
     transport: Transport,
     correlation: *CorrelationMap,
     handler: Handler,
+    /// When set, brackets correlation-map mutations and `writeFrame`
+    /// calls. Single-threaded callers leave it null.
+    sync: ?Sync = null,
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -92,6 +114,17 @@ pub const Connection = struct {
         };
     }
 
+    pub fn setSync(self: *Connection, sync: Sync) void {
+        self.sync = sync;
+    }
+
+    fn lock(self: *Connection) void {
+        if (self.sync) |s| s.lock();
+    }
+    fn unlock(self: *Connection) void {
+        if (self.sync) |s| s.unlock();
+    }
+
     /// Send a request envelope. The id is allocated through the correlation
     /// map so the response will be routed back when it arrives.
     pub fn sendRequest(
@@ -99,6 +132,9 @@ pub const Connection = struct {
         method: []const u8,
         params: ?schema.RawValue,
     ) McpError!schema.RequestId {
+        self.lock();
+        defer self.unlock();
+
         const id = try self.correlation.register();
         errdefer _ = self.correlation.take(id);
 
@@ -113,6 +149,8 @@ pub const Connection = struct {
         method: []const u8,
         params: ?schema.RawValue,
     ) McpError!void {
+        self.lock();
+        defer self.unlock();
         const note: schema.Notification = .{ .method = method, .params = params };
         try self.writeFrame(note);
     }
@@ -135,12 +173,16 @@ pub const Connection = struct {
         defer if (!consumed) arena.deinit();
 
         const value = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), bytes, .{}) catch {
+            self.lock();
+            defer self.unlock();
             self.sendParseError(null) catch {};
             return error.MalformedJson;
         };
 
         const kind = schema.JsonRpcMessage.classify(value) orelse {
             const id = takeIdFromValue(value);
+            self.lock();
+            defer self.unlock();
             self.sendInvalidRequest(id) catch {};
             return error.InvalidEnvelope;
         };
@@ -186,6 +228,8 @@ pub const Connection = struct {
                 .err => |e| .{ .@"error" = e },
             },
         };
+        self.lock();
+        defer self.unlock();
         try self.writeFrame(response);
     }
 
@@ -218,6 +262,8 @@ pub const Connection = struct {
         // complete() takes ownership of the arena unconditionally — it frees
         // it on errors and on abandoned slots, transfers it into the slot
         // otherwise.
+        self.lock();
+        defer self.unlock();
         _ = try self.correlation.complete(id, owned, outcome);
     }
 

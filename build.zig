@@ -23,6 +23,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     mcp_async.addImport("mcp", mcp);
+    mcp_async.addImport("mcp-schema", schema);
 
     const mcp_server = b.addModule("mcp-server", .{
         .root_source_file = b.path("src/mcp-server/root.zig"),
@@ -49,6 +50,7 @@ pub fn build(b: *std.Build) void {
     });
     mcp_test.addImport("mcp", mcp);
     mcp_test.addImport("mcp-schema", schema);
+    mcp_test.addImport("mcp-async", mcp_async);
     mcp_test.addImport("mcp-server", mcp_server);
     mcp_test.addImport("mcp-client", mcp_client);
 
