@@ -145,8 +145,40 @@ pub const ServeLoop = struct {
     /// Signal the reader to exit. Closes the transport so a blocking read
     /// unwinds, then joins the thread. Idempotent.
     pub fn stop(self: *ServeLoop) void {
+        return self.stopWithDrain(.{});
+    }
+
+    pub const DrainOptions = struct {
+        /// Maximum spins to wait for in-flight task-manager jobs to
+        /// finish before forcing the reader to exit. 0 means "don't
+        /// wait" (legacy behaviour). Audit §41: dropping in-flight
+        /// responses on shutdown is a real bug — give handlers a
+        /// budget to write their responses out to the wire.
+        ///
+        /// We measure in spin iterations rather than wall time so this
+        /// stays free of `std.Io`. ~5M iterations corresponds to a few
+        /// hundred ms on modern hardware, plenty for a typical handler
+        /// to finish a write.
+        max_spin_iters: u64 = 5_000_000,
+    };
+
+    /// Signal the reader to exit, but first wait up to
+    /// `opts.max_spin_iters` spins for any in-flight task-manager jobs
+    /// to drain. After that the transport is closed and the reader
+    /// thread joined. Idempotent.
+    pub fn stopWithDrain(self: *ServeLoop, opts: DrainOptions) void {
         if (self.thread == null) return;
+
+        // Phase 1: stop accepting new work + wait for in-flight to drain.
         self.stopping.store(true, .release);
+        if (self.connection.tasks) |tm| {
+            var spins: u64 = 0;
+            while (spins < opts.max_spin_iters and tm.pendingCount() > 0) : (spins += 1) {
+                std.atomic.spinLoopHint();
+            }
+        }
+
+        // Phase 2: close the transport so the blocking read unwinds.
         self.connection.transport.close();
         self.thread.?.join();
         self.thread = null;
