@@ -9,6 +9,10 @@ pub const mcp = @import("mcp");
 pub const file_transport = @import("file_transport.zig");
 pub const FileTransport = file_transport.FileTransport;
 
+pub const child = @import("child.zig");
+pub const Child = child.Child;
+pub const SpawnOptions = child.SpawnOptions;
+
 pub const serve_loop = @import("serve_loop.zig");
 pub const ServeLoop = serve_loop.ServeLoop;
 pub const SharedConnection = serve_loop.SharedConnection;
