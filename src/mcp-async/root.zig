@@ -26,6 +26,13 @@ pub const auth = @import("auth.zig");
 pub const ClientCredentialsManager = auth.ClientCredentialsManager;
 pub const ClientCredentialsConfig = auth.ClientCredentialsConfig;
 
+pub const sse = @import("sse.zig");
+pub const SseEvent = sse.Event;
+pub const SseParser = sse.Parser;
+
+pub const sse_cache = @import("sse_cache.zig");
+pub const SseCache = sse_cache.SseCache;
+
 pub const serve_loop = @import("serve_loop.zig");
 pub const ServeLoop = serve_loop.ServeLoop;
 pub const SharedConnection = serve_loop.SharedConnection;

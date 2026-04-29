@@ -70,6 +70,15 @@ pub const BufferTransport = struct {
         return self.outbound.items.len;
     }
 
+    /// Transfer ownership of every queued outbound frame to the caller,
+    /// reusing each slice in place. The returned items are individually
+    /// allocated by the buffer transport's allocator; caller frees with
+    /// the same allocator. After this call the buffer is empty.
+    pub fn drainOutbound(self: *BufferTransport) ![][]u8 {
+        const items = try self.outbound.toOwnedSlice(self.allocator);
+        return items;
+    }
+
     const vtable = Transport.VTable{
         .write_frame = vtableWrite,
         .read_frame = vtableRead,

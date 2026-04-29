@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pkill -9 sse-smoke)",
+      "Bash(rm -rf /Users/omkarbhad/Workspace/Code/mcp-sdk-zig/zig-cache/o/*)",
+      "Bash(zig build *)"
+    ]
+  }
+}

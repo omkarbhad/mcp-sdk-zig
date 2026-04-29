@@ -21,6 +21,7 @@
 const std = @import("std");
 const mcp = @import("mcp");
 const auth_mod = @import("auth.zig");
+const sse_mod = @import("sse.zig");
 
 const Transport = mcp.Transport;
 const TransportFrame = mcp.TransportFrame;
@@ -159,17 +160,64 @@ pub const StreamableHttpClient = struct {
 
         // Read body. For 202/204 with no payload there's nothing to
         // enqueue — that's correct behaviour for accepted notifications.
-        const content_length = response.head.content_length orelse 0;
-        if (response.head.status == .accepted or response.head.status == .no_content or content_length == 0) {
+        if (response.head.status == .accepted or response.head.status == .no_content) {
             return;
+        }
+
+        // Snapshot content-type BEFORE calling `response.reader(...)`, which
+        // invalidates the head buffer's string pointers.
+        var ct_buf: [128]u8 = undefined;
+        var is_sse = false;
+        if (response.head.content_type) |ct| {
+            const len = @min(ct.len, ct_buf.len);
+            @memcpy(ct_buf[0..len], ct[0..len]);
+            is_sse = std.mem.startsWith(u8, ct_buf[0..len], "text/event-stream");
         }
 
         var transfer_buf: [4096]u8 = undefined;
         const reader = response.reader(&transfer_buf);
         _ = reader.streamRemaining(&response_body.writer) catch return error.TransportIo;
 
-        const owned = self.allocator.dupe(u8, response_body.written()) catch return error.OutOfMemory;
-        errdefer self.allocator.free(owned);
-        self.pending.append(self.allocator, owned) catch return error.OutOfMemory;
+        const resp_bytes = response_body.written();
+        if (resp_bytes.len == 0) return;
+
+        if (is_sse) {
+            try self.enqueueSseFrames(resp_bytes);
+        } else {
+            const owned = self.allocator.dupe(u8, resp_bytes) catch return error.OutOfMemory;
+            errdefer self.allocator.free(owned);
+            self.pending.append(self.allocator, owned) catch return error.OutOfMemory;
+        }
+    }
+
+    fn enqueueSseFrames(self: *StreamableHttpClient, body_bytes: []const u8) McpError!void {
+        var parser = sse_mod.Parser.init(self.allocator);
+        defer parser.deinit();
+        parser.feed(body_bytes) catch return error.OutOfMemory;
+        // Force a final flush by appending a blank line — the server may
+        // have closed the stream without the trailing terminator.
+        if (body_bytes.len > 0 and body_bytes[body_bytes.len - 1] != '\n') {
+            parser.feed("\n\n") catch return error.OutOfMemory;
+        } else if (body_bytes.len < 2 or !std.mem.endsWith(u8, body_bytes, "\n\n")) {
+            parser.feed("\n") catch return error.OutOfMemory;
+        }
+
+        while (parser.nextEvent() catch return error.OutOfMemory) |event_const| {
+            var event = event_const;
+            defer event.deinit(self.allocator);
+            // Only `message`-type events (or unset event field) carry
+            // JSON-RPC frames. Comments and heartbeats are filtered out
+            // already by the parser.
+            if (event.event) |ev_name| {
+                if (!std.mem.eql(u8, ev_name, "message")) continue;
+            }
+            if (event.data.len == 0) continue;
+            const owned = self.allocator.dupe(u8, event.data) catch return error.OutOfMemory;
+            errdefer self.allocator.free(owned);
+            self.pending.append(self.allocator, owned) catch {
+                self.allocator.free(owned);
+                return error.OutOfMemory;
+            };
+        }
     }
 };

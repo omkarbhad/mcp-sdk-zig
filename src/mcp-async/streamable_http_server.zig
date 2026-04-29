@@ -25,6 +25,7 @@ const mcp = @import("mcp");
 const schema = @import("mcp-schema");
 const BufferTransport = @import("buffer_transport.zig").BufferTransport;
 const SpinMutex = @import("serve_loop.zig").SpinMutex;
+const SseCache = @import("sse_cache.zig").SseCache;
 
 const McpError = mcp.McpError;
 
@@ -35,9 +36,14 @@ pub const session_header: []const u8 = "Mcp-Session-Id";
 /// User-supplied factory: builds a fresh `Handler` for each new session.
 /// The handler instance is owned by the session and freed when the
 /// session terminates (server shutdown, today).
+///
+/// The session's outbound `Connection` is passed in so the user can wire
+/// it as the outbound channel for any per-session notifications they
+/// emit (e.g. `Server.bindConnection`).
 pub const HandlerFactoryFn = *const fn (
     ctx: *anyopaque,
     allocator: std.mem.Allocator,
+    session_connection: *mcp.Connection,
 ) anyerror!mcp.Handler;
 
 pub const Options = struct {
@@ -53,20 +59,23 @@ const Session = struct {
     correlation: mcp.CorrelationMap,
     transport: BufferTransport,
     connection: mcp.Connection,
+    sse_cache: SseCache,
     allocator: std.mem.Allocator,
 
     fn destroy(self: *Session) void {
-        self.connection_destroy();
-    }
-
-    fn connection_destroy(self: *Session) void {
         self.transport.deinit();
         self.correlation.deinit();
+        self.sse_cache.deinit();
         self.allocator.free(self.id);
         // The handler's lifetime is the user's problem — they made it.
         self.allocator.destroy(self);
     }
 };
+
+/// How many events we keep per session for SSE replay. The audit-flagged
+/// concern is that a too-small cache silently drops events; clients
+/// reconnecting with `Last-Event-ID` below the cache front receive a 404.
+pub const default_sse_cache_capacity: usize = 256;
 
 pub const StreamableHttpServer = struct {
     allocator: std.mem.Allocator,
@@ -152,10 +161,35 @@ pub const StreamableHttpServer = struct {
     }
 
     fn handleRequest(self: *StreamableHttpServer, req: *std.http.Server.Request) !void {
-        // Currently we only support POST / with a JSON body.
-        if (req.head.method != .POST) {
-            try req.respond("Method not allowed", .{ .status = .method_not_allowed });
-            return;
+        // Inspect headers BEFORE consuming the body — `readerExpectContinue`
+        // invalidates the head buffer's string pointers.
+        var supplied_session_buf: [128]u8 = undefined;
+        var last_event_id_buf: [32]u8 = undefined;
+        var supplied_session: ?[]const u8 = null;
+        var last_event_id: ?u64 = null;
+        var it = req.iterateHeaders();
+        while (it.next()) |h| {
+            if (std.ascii.eqlIgnoreCase(h.name, session_header)) {
+                if (h.value.len <= supplied_session_buf.len) {
+                    @memcpy(supplied_session_buf[0..h.value.len], h.value);
+                    supplied_session = supplied_session_buf[0..h.value.len];
+                }
+            } else if (std.ascii.eqlIgnoreCase(h.name, "Last-Event-ID")) {
+                if (h.value.len <= last_event_id_buf.len) {
+                    @memcpy(last_event_id_buf[0..h.value.len], h.value);
+                    const stamped = last_event_id_buf[0..h.value.len];
+                    last_event_id = std.fmt.parseInt(u64, stamped, 10) catch null;
+                }
+            }
+        }
+
+        switch (req.head.method) {
+            .GET => return self.handleGet(req, supplied_session, last_event_id),
+            .POST => {},
+            else => {
+                try req.respond("Method not allowed", .{ .status = .method_not_allowed });
+                return;
+            },
         }
 
         const body_len = req.head.content_length orelse 0;
@@ -166,20 +200,6 @@ pub const StreamableHttpServer = struct {
         if (body_len > 16 * 1024 * 1024) {
             try req.respond("Body too large", .{ .status = .payload_too_large });
             return;
-        }
-
-        // Inspect headers BEFORE reading the body — `readerExpectContinue`
-        // invalidates the head buffer's string pointers.
-        var supplied_session_buf: [128]u8 = undefined;
-        var supplied_session: ?[]const u8 = null;
-        var it = req.iterateHeaders();
-        while (it.next()) |h| {
-            if (std.ascii.eqlIgnoreCase(h.name, session_header)) {
-                if (h.value.len <= supplied_session_buf.len) {
-                    @memcpy(supplied_session_buf[0..h.value.len], h.value);
-                    supplied_session = supplied_session_buf[0..h.value.len];
-                }
-            }
         }
 
         var body_buf: [4096]u8 = undefined;
@@ -206,14 +226,72 @@ pub const StreamableHttpServer = struct {
         if (session) |s| {
             owned_session = s;
         } else {
+            // Strict session check on POST: if the client sent a session
+            // header we don't know, return 404 so it starts a fresh one.
+            if (supplied_session != null) {
+                try req.respond("Unknown session", .{ .status = .not_found });
+                return;
+            }
             owned_session = self.createSession() catch {
                 try req.respond("Server overloaded", .{ .status = .service_unavailable });
                 return;
             };
             emit_session_header = true;
         }
-        // Either way, route the frame.
         try self.routeFrame(req, owned_session, body_alloc.written(), emit_session_header);
+    }
+
+    fn handleGet(
+        self: *StreamableHttpServer,
+        req: *std.http.Server.Request,
+        supplied_session: ?[]const u8,
+        last_event_id: ?u64,
+    ) !void {
+        const sid = supplied_session orelse {
+            try req.respond("Session id required", .{ .status = .bad_request });
+            return;
+        };
+        const session = blk: {
+            self.sessions_mu.lock();
+            defer self.sessions_mu.unlock();
+            break :blk self.sessions.get(sid);
+        } orelse {
+            try req.respond("Unknown session", .{ .status = .not_found });
+            return;
+        };
+
+        const replay = session.sse_cache.replaySince(last_event_id orelse 0) catch |err| switch (err) {
+            error.LastEventIdBeforeCacheFront => {
+                // Audit §90: client is too far behind to recover.
+                try req.respond("Last-Event-ID below cache front", .{ .status = .not_found });
+                return;
+            },
+            error.OutOfMemory => {
+                try req.respond("Out of memory", .{ .status = .service_unavailable });
+                return;
+            },
+        };
+        defer session.sse_cache.freeReplay(replay);
+
+        // Build the SSE body up front. v1 returns immediately after
+        // replay — true long-polling needs a condvar that waits for new
+        // pushes, which is a follow-up. Clients reconnect via
+        // exponential backoff if the body is empty.
+        var body: std.Io.Writer.Allocating = .init(self.allocator);
+        defer body.deinit();
+        for (replay) |entry| {
+            try writeSseEvent(&body.writer, entry.event_id, entry.data);
+        }
+
+        var headers = [_]std.http.Header{
+            .{ .name = "content-type", .value = "text/event-stream" },
+            .{ .name = "cache-control", .value = "no-cache" },
+            .{ .name = session_header, .value = session.id },
+        };
+        try req.respond(body.written(), .{
+            .status = .ok,
+            .extra_headers = headers[0..],
+        });
     }
 
     fn routeFrame(
@@ -223,7 +301,6 @@ pub const StreamableHttpServer = struct {
         body: []const u8,
         emit_session_header: bool,
     ) !void {
-        _ = self;
         // Trim a trailing newline so the framer doesn't see two.
         const trimmed = if (body.len > 0 and body[body.len - 1] == '\n') body[0 .. body.len - 1] else body;
 
@@ -244,22 +321,17 @@ pub const StreamableHttpServer = struct {
             },
         };
 
-        var resp_alloc = session.transport.takeOutbound(session.allocator) catch {
+        const frames = session.transport.drainOutbound() catch {
             try req.respond("Out of memory", .{ .status = .service_unavailable });
             return;
         };
-        defer session.allocator.free(resp_alloc);
+        defer {
+            for (frames) |f| session.allocator.free(f);
+            session.allocator.free(frames);
+        }
 
-        // Strip a trailing newline from the JSON payload — HTTP doesn't
-        // need framing.
-        const payload = if (resp_alloc.len > 0 and resp_alloc[resp_alloc.len - 1] == '\n')
-            resp_alloc[0 .. resp_alloc.len - 1]
-        else
-            resp_alloc;
-
-        if (payload.len == 0) {
-            // Notification accepted — 202 with no body, but still echo
-            // session id if we minted it.
+        if (frames.len == 0) {
+            // Notification accepted — 202 with no body.
             var headers = [_]std.http.Header{
                 .{ .name = session_header, .value = session.id },
             };
@@ -270,15 +342,44 @@ pub const StreamableHttpServer = struct {
             return;
         }
 
+        if (frames.len == 1) {
+            // Single response — return as JSON for clients that don't
+            // care about SSE.
+            var headers = [_]std.http.Header{
+                .{ .name = "content-type", .value = "application/json" },
+                .{ .name = session_header, .value = session.id },
+            };
+            try req.respond(frames[0], .{
+                .status = .ok,
+                .extra_headers = if (emit_session_header) headers[0..] else headers[0..1],
+            });
+            return;
+        }
+
+        // Multiple frames → SSE. Each frame becomes one event with a
+        // monotonic id sourced from the session's replay cache.
+        var sse_body: std.Io.Writer.Allocating = .init(self.allocator);
+        defer sse_body.deinit();
+        for (frames) |frame| {
+            const event_id = session.sse_cache.push(frame) catch {
+                try req.respond("Out of memory", .{ .status = .service_unavailable });
+                return;
+            };
+            try writeSseEvent(&sse_body.writer, event_id, frame);
+        }
+
         var headers = [_]std.http.Header{
-            .{ .name = "content-type", .value = "application/json" },
+            .{ .name = "content-type", .value = "text/event-stream" },
+            .{ .name = "cache-control", .value = "no-cache" },
             .{ .name = session_header, .value = session.id },
         };
-        try req.respond(payload, .{
+        try req.respond(sse_body.written(), .{
             .status = .ok,
-            .extra_headers = if (emit_session_header) headers[0..] else headers[0..1],
+            .extra_headers = if (emit_session_header) headers[0..] else headers[0..2],
         });
     }
+
+    // (writeSseEvent lives at module scope, below.)
 
     fn createSession(self: *StreamableHttpServer) !*Session {
         const session = try self.allocator.create(Session);
@@ -288,13 +389,15 @@ pub const StreamableHttpServer = struct {
         const id = try std.fmt.allocPrint(self.allocator, "sess-{d}", .{id_n});
         errdefer self.allocator.free(id);
 
-        const handler = try self.factory_fn(self.factory_ctx, self.allocator);
-
+        // Initialise everything the factory needs first; the handler comes
+        // last so it can capture the session's connection (so that
+        // sendLog / sendProgress write back to *this* session).
         session.* = .{
             .id = id,
-            .handler = handler,
+            .handler = stubHandler(),
             .correlation = mcp.CorrelationMap.init(self.allocator),
             .transport = BufferTransport.init(self.allocator),
+            .sse_cache = SseCache.init(self.allocator, default_sse_cache_capacity),
             .connection = undefined,
             .allocator = self.allocator,
         };
@@ -302,8 +405,12 @@ pub const StreamableHttpServer = struct {
             self.allocator,
             session.transport.transport(),
             &session.correlation,
-            handler,
+            session.handler,
         );
+
+        const real_handler = try self.factory_fn(self.factory_ctx, self.allocator, &session.connection);
+        session.handler = real_handler;
+        session.connection.handler = real_handler;
 
         // Take the session table lock and insert.
         self.sessions_mu.lock();
@@ -312,3 +419,34 @@ pub const StreamableHttpServer = struct {
         return session;
     }
 };
+
+/// Dummy handler used while a session's connection is being set up — gets
+/// replaced before any frames are pumped through it.
+fn stubHandler() mcp.Handler {
+    const Stub = struct {
+        var dummy: u8 = 0;
+        const vtable = mcp.Handler.VTable{
+            .on_request = onReq,
+            .on_notification = onNote,
+        };
+        fn onReq(_: *anyopaque, _: mcp.InboundRequest, _: std.mem.Allocator) mcp.Outcome {
+            return .{ .err = .{ .code = -32603, .message = "stub" } };
+        }
+        fn onNote(_: *anyopaque, _: mcp.InboundNotification) void {}
+    };
+    return .{ .ptr = &Stub.dummy, .vtable = &Stub.vtable };
+}
+
+fn writeSseEvent(
+    w: *std.Io.Writer,
+    event_id: u64,
+    data: []const u8,
+) !void {
+    try w.print("id: {d}\n", .{event_id});
+    // SSE forbids embedded newlines in a single data: line; split.
+    var it = std.mem.splitScalar(u8, data, '\n');
+    while (it.next()) |line| {
+        try w.print("data: {s}\n", .{line});
+    }
+    try w.writeAll("\n");
+}

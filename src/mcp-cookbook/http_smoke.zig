@@ -43,9 +43,10 @@ const SharedState = struct {
     arena: *std.heap.ArenaAllocator,
 };
 
-fn factory(ctx: *anyopaque, allocator: std.mem.Allocator) !mcp.Handler {
+fn factory(ctx: *anyopaque, allocator: std.mem.Allocator, session_conn: *mcp.Connection) !mcp.Handler {
     _ = allocator;
     const shared: *SharedState = @ptrCast(@alignCast(ctx));
+    shared.server.bindConnection(session_conn);
     return shared.server.handler();
 }
 
@@ -81,7 +82,7 @@ pub fn main(init: std.process.Init) !void {
         .arena = &arena,
     };
 
-    const port: u16 = 47711;
+    const port: u16 = 47715;
     var http_server = try mcp_async.StreamableHttpServer.init(gpa, io, .{ .port = port }, &shared, factory);
     defer http_server.deinit();
 
