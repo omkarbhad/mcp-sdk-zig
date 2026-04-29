@@ -70,4 +70,26 @@ pub fn build(b: *std.Build) void {
         });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
+
+    // -----------------------------------------------------------------
+    // Cookbook executables
+    // -----------------------------------------------------------------
+
+    const cookbook_step = b.step("cookbook", "Build cookbook examples");
+
+    const echo_server_module = b.createModule(.{
+        .root_source_file = b.path("src/mcp-cookbook/echo_server.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    echo_server_module.addImport("mcp", mcp);
+    echo_server_module.addImport("mcp-schema", schema);
+    echo_server_module.addImport("mcp-async", mcp_async);
+    echo_server_module.addImport("mcp-server", mcp_server);
+    const echo_server_exe = b.addExecutable(.{
+        .name = "echo-server",
+        .root_module = echo_server_module,
+    });
+    b.installArtifact(echo_server_exe);
+    cookbook_step.dependOn(&echo_server_exe.step);
 }

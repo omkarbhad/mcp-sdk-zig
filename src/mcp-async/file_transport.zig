@@ -92,17 +92,20 @@ pub const FileTransport = struct {
 
         var chunk: [4096]u8 = undefined;
         while (true) {
-            const n = self.reader.readStreaming(self.io, &.{&chunk}) catch |err| {
-                log.err("read failed: {s}", .{@errorName(err)});
-                return error.TransportIo;
+            const n = self.reader.readStreaming(self.io, &.{&chunk}) catch |err| switch (err) {
+                error.EndOfStream => {
+                    self.decoder.markEof();
+                    self.closed = true;
+                    var trailing = self.decoder.flushEof() catch |e| return e;
+                    defer trailing.deinit();
+                    return allocator.dupe(u8, trailing.bytes) catch error.OutOfMemory;
+                },
+                else => {
+                    log.err("read failed: {s}", .{@errorName(err)});
+                    return error.TransportIo;
+                },
             };
-            if (n == 0) {
-                self.decoder.markEof();
-                self.closed = true;
-                var trailing = self.decoder.flushEof() catch |err| return err;
-                defer trailing.deinit();
-                return allocator.dupe(u8, trailing.bytes) catch error.OutOfMemory;
-            }
+            if (n == 0) continue; // spurious empty read — keep waiting
             if (try self.decoder.feed(chunk[0..n])) |frame| {
                 var owned = frame;
                 defer owned.deinit();
