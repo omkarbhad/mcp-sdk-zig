@@ -1,0 +1,16 @@
+.{
+    .name = .mcp,
+    .version = "0.1.0",
+    .fingerprint = 0xa19bc8398381c04a,
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "tools",
+        "LICENSE",
+        "README.md",
+        "CHANGELOG.md",
+    },
+}
