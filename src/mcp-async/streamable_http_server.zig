@@ -77,6 +77,13 @@ const Session = struct {
 /// reconnecting with `Last-Event-ID` below the cache front receive a 404.
 pub const default_sse_cache_capacity: usize = 256;
 
+/// Long-poll budget for the GET endpoint. When the cache has no events
+/// after the client's `Last-Event-ID`, we spin-wait this many iterations
+/// before responding with an empty body. Roughly tens of milliseconds on
+/// modern hardware — enough to surface server-pushed notifications
+/// without holding a worker thread for very long.
+pub const default_long_poll_iters: u64 = 50_000_000;
+
 pub const StreamableHttpServer = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -260,7 +267,10 @@ pub const StreamableHttpServer = struct {
             return;
         };
 
-        const replay = session.sse_cache.replaySince(last_event_id orelse 0) catch |err| switch (err) {
+        const since = last_event_id orelse 0;
+
+        // First pass: replay anything already in the cache.
+        var replay = session.sse_cache.replaySince(since) catch |err| switch (err) {
             error.LastEventIdBeforeCacheFront => {
                 // Audit §90: client is too far behind to recover.
                 try req.respond("Last-Event-ID below cache front", .{ .status = .not_found });
@@ -271,6 +281,27 @@ pub const StreamableHttpServer = struct {
                 return;
             },
         };
+
+        // If the cache had nothing new and the client supplied a cursor,
+        // long-poll briefly so server-pushed events surface without the
+        // client immediately re-issuing the GET. Without a cursor we
+        // return immediately — the client is doing initial sync.
+        if (replay.len == 0 and last_event_id != null) {
+            const generation_at_start = session.sse_cache.snapshot();
+            _ = session.sse_cache.waitForNewer(generation_at_start, default_long_poll_iters);
+            // Re-replay; whatever arrived is now in the cache.
+            session.sse_cache.freeReplay(replay);
+            replay = session.sse_cache.replaySince(since) catch |err| switch (err) {
+                error.LastEventIdBeforeCacheFront => {
+                    try req.respond("Last-Event-ID below cache front", .{ .status = .not_found });
+                    return;
+                },
+                error.OutOfMemory => {
+                    try req.respond("Out of memory", .{ .status = .service_unavailable });
+                    return;
+                },
+            };
+        }
         defer session.sse_cache.freeReplay(replay);
 
         // Build the SSE body up front. v1 returns immediately after

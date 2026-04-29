@@ -34,10 +34,32 @@ pub const SseCache = struct {
     capacity: usize,
     next_id: u64 = 1,
     mu: SpinMutex = .{},
+    /// Monotonic generation counter — bumped on every `push`. GET
+    /// handlers compare a snapshot against this to detect "anything new
+    /// since I last looked" without holding the mutex.
+    generation: std.atomic.Value(u64) = .init(0),
 
     pub fn init(allocator: std.mem.Allocator, capacity: usize) SseCache {
         std.debug.assert(capacity > 0);
         return .{ .allocator = allocator, .capacity = capacity };
+    }
+
+    /// Snapshot of the current generation. Pair with `waitForNewer` to
+    /// implement a long-poll without taking the mutex on the hot path.
+    pub fn snapshot(self: *const SseCache) u64 {
+        return self.generation.load(.acquire);
+    }
+
+    /// Spin-wait until the cache's generation moves past `since` or
+    /// `max_spin_iters` is exhausted. Returns true if new data arrived,
+    /// false on timeout.
+    pub fn waitForNewer(self: *const SseCache, since: u64, max_spin_iters: u64) bool {
+        var spins: u64 = 0;
+        while (spins < max_spin_iters) : (spins += 1) {
+            if (self.generation.load(.acquire) > since) return true;
+            std.atomic.spinLoopHint();
+        }
+        return false;
     }
 
     pub fn deinit(self: *SseCache) void {
@@ -64,6 +86,7 @@ pub const SseCache = struct {
         }
         self.entries.append(self.allocator, .{ .event_id = id, .data = owned }) catch
             return error.OutOfMemory;
+        _ = self.generation.fetchAdd(1, .release);
         return id;
     }
 
@@ -173,4 +196,31 @@ test "replaySince empty cache is not an error" {
     const r = try c.replaySince(0);
     defer c.freeReplay(r);
     try testing.expectEqual(@as(usize, 0), r.len);
+}
+
+test "snapshot + waitForNewer detects pushes from another thread" {
+    var c = SseCache.init(testing.allocator, 8);
+    defer c.deinit();
+
+    const before = c.snapshot();
+    try testing.expectEqual(@as(u64, 0), before);
+
+    const Producer = struct {
+        fn run(cache: *SseCache) void {
+            std.atomic.spinLoopHint();
+            _ = cache.push("hi") catch {};
+        }
+    };
+    const t = try std.Thread.spawn(.{}, Producer.run, .{&c});
+    const got_new = c.waitForNewer(before, 50_000_000);
+    t.join();
+    try testing.expect(got_new);
+    try testing.expect(c.snapshot() > before);
+}
+
+test "waitForNewer returns false on timeout" {
+    var c = SseCache.init(testing.allocator, 8);
+    defer c.deinit();
+    // Tiny budget so the test stays fast.
+    try testing.expect(!c.waitForNewer(0, 1_000));
 }
